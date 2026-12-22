@@ -471,10 +471,10 @@ from downloading itself.
 
 ## CI
 
-`.github/workflows/test.yml` runs vet and tests on Linux, macOS and Windows,
+`.github/workflows/test.yml` runs vet and tests on Linux and Windows,
 with and without `memory_unchecked`,
-the race detector on Linux and macOS, the tests as a 32-bit program, cross-builds for
-arm64, 386, FreeBSD and Windows on arm64, golangci-lint, and a minute of fuzzing per
+the race detector on Linux, the tests as a 32-bit program, cross-builds for
+arm64, 386, macOS, FreeBSD and Windows on arm64, golangci-lint, and a minute of fuzzing per
 allocator and container.
 `.github/workflows/security.yml` runs CodeQL (Go and GitHub Actions), Grype and
 govulncheck, uploading findings to code scanning; dependency review gates pull
