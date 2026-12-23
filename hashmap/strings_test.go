@@ -2,6 +2,7 @@ package hashmap_test
 
 import (
 	"encoding/binary"
+	"iter"
 	"maps"
 	"strconv"
 	"testing"
@@ -64,50 +65,64 @@ func FuzzStringsMatchesMap(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		model := map[string]uint64{}
-		ops := testkit.NewOps(data)
-		for ops.More() {
-			var raw [8]byte
-			binary.LittleEndian.PutUint64(raw[:], ops.Uint64()%512)
-			key := string(raw[:ops.Int(9)])
-			switch ops.Int(5) {
-			case 0, 1:
-				v := ops.Uint64()
-				if err := m.Set(key, v); err != nil {
-					t.Fatal(err)
-				}
-				model[key] = v
-			case 2:
-				got, err := m.Delete(key)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, want := model[key]
-				if got != want {
-					t.Fatalf("Delete(%q) = %v, want %v", key, got, want)
-				}
-				delete(model, key)
-			case 3:
-				if err := m.Clip(); err != nil {
-					t.Fatal(err)
-				}
-			default:
-				got, ok := m.Get(key)
-				want, wantOK := model[key]
-				if ok != wantOK || got != want {
-					t.Fatalf("Get(%q) = %d, %v; want %d, %v", key, got, ok, want, wantOK)
-				}
-			}
-			if m.Len() != len(model) {
-				t.Fatalf("Len = %d, want %d", m.Len(), len(model))
-			}
-		}
-		got := maps.Collect(m.All())
-		if !maps.Equal(got, model) {
-			t.Fatalf("All = %v, want %v", got, model)
-		}
+		stringsMatchMap(t, m, data)
 		if err := m.Free(); err != nil {
 			t.Fatal(err)
 		}
 	})
+}
+
+type stringsUnderTest interface {
+	Len() int
+	Get(string) (uint64, bool)
+	Set(string, uint64) error
+	Delete(string) (bool, error)
+	Clip() error
+	All() iter.Seq2[string, uint64]
+}
+
+func stringsMatchMap(t *testing.T, m stringsUnderTest, data []byte) {
+	t.Helper()
+	model := map[string]uint64{}
+	ops := testkit.NewOps(data)
+	for ops.More() {
+		var raw [8]byte
+		binary.LittleEndian.PutUint64(raw[:], ops.Uint64()%512)
+		key := string(raw[:ops.Int(9)])
+		switch ops.Int(5) {
+		case 0, 1:
+			v := ops.Uint64()
+			if err := m.Set(key, v); err != nil {
+				t.Fatal(err)
+			}
+			model[key] = v
+		case 2:
+			got, err := m.Delete(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, want := model[key]
+			if got != want {
+				t.Fatalf("Delete(%q) = %v, want %v", key, got, want)
+			}
+			delete(model, key)
+		case 3:
+			if err := m.Clip(); err != nil {
+				t.Fatal(err)
+			}
+		default:
+			got, ok := m.Get(key)
+			want, wantOK := model[key]
+			if ok != wantOK || got != want {
+				t.Fatalf("Get(%q) = %d, %v; want %d, %v", key, got, ok, want, wantOK)
+			}
+		}
+		if m.Len() != len(model) {
+			t.Fatalf("Len = %d, want %d", m.Len(), len(model))
+		}
+	}
+	got := maps.Collect(m.All())
+	if !maps.Equal(got, model) {
+		t.Fatalf("All = %v, want %v", got, model)
+	}
 }

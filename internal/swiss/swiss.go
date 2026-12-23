@@ -40,13 +40,14 @@ func matchFree(ctrl uint64) uint64 { return ctrl & msbs }
 
 func slotOf(match uint64) uint64 { return uint64(bits.TrailingZeros64(match)) >> 3 }
 
-// Table is an open-addressed table of slots. It is not safe for concurrent
-// use. Pointers into it are valid until the next call that may grow or shrink it.
+// Table is an open-addressed table of slots. It holds no Go pointers, so it may
+// be stored off-heap; the allocator and the hash of a slot are passed to the calls
+// that may grow it. The zero Table is empty and holds no memory. It is not safe
+// for concurrent use. Pointers into it are valid until the next call that may grow
+// or shrink it.
 type Table[S any] struct {
-	alloc      memory.Allocator
-	hash       func(*S) uint64
 	store      memory.Slice[group[S]]
-	groups     []group[S]
+	view       memory.View[group[S]]
 	mask       uint64
 	n          int
 	growthLeft int
@@ -65,25 +66,26 @@ func groupsFor(entries int) (int, error) {
 	return 1 << bits.Len(uint((entries+groupGrowth-1)/groupGrowth-1)), nil
 }
 
-// New returns an empty Table with room for capacity entries. hash must return
-// the hash the slot was inserted under.
-func New[S any](a memory.Allocator, capacity int, hash func(*S) uint64) (*Table[S], error) {
-	count, err := groupsFor(capacity)
-	if err != nil {
-		return nil, err
-	}
-	t := &Table[S]{alloc: a, hash: hash}
-	if err := t.rehash(count); err != nil {
-		return nil, err
-	}
-	return t, nil
-}
-
 // Len returns the number of entries.
 func (t *Table[S]) Len() int { return t.n }
 
-func (t *Table[S]) rehash(count int) error {
-	store, err := memory.MakeSlice[group[S]](t.alloc, count)
+func (t *Table[S]) groups() []group[S] { return t.view.Elems() }
+
+// Reserve grows t, if needed, to hold capacity entries without growing again.
+// hash must return the hash each slot was inserted under.
+func (t *Table[S]) Reserve(a memory.Allocator, capacity int, hash func(*S) uint64) error {
+	count, err := groupsFor(capacity)
+	if err != nil {
+		return err
+	}
+	if count <= t.store.Len() {
+		return nil
+	}
+	return t.rehash(a, count, hash)
+}
+
+func (t *Table[S]) rehash(a memory.Allocator, count int, hash func(*S) uint64) error {
+	store, err := memory.MakeSlice[group[S]](a, count)
 	if err != nil {
 		return err
 	}
@@ -91,21 +93,22 @@ func (t *Table[S]) rehash(count int) error {
 	for i := range fresh {
 		fresh[i].ctrl = empties
 	}
-	old, oldGroups := t.store, t.groups
-	t.store, t.groups, t.mask = store, fresh, uint64(count)-1
+	old := t.store
+	oldGroups := old.Elems()
+	t.store, t.view, t.mask = store, store.View(0, count), uint64(count)-1
 	t.growthLeft = count*groupGrowth - t.n
 	t.mods++
 	for i := range oldGroups {
 		g := &oldGroups[i]
 		for m := ^g.ctrl & msbs; m != 0; m &= m - 1 {
 			at := slotOf(m)
-			h := t.hash(&g.slots[at])
-			into, slot := t.firstFree(h)
+			h := hash(&g.slots[at])
+			into, slot := firstFree(fresh, t.mask, h)
 			into.setCtrl(slot, h&h2Mask)
 			into.slots[slot] = g.slots[at]
 		}
 	}
-	return memory.FreeSlice(t.alloc, old)
+	return memory.FreeSlice(a, old)
 }
 
 func (g *group[S]) setCtrl(slot, value uint64) {
@@ -113,14 +116,14 @@ func (g *group[S]) setCtrl(slot, value uint64) {
 	g.ctrl = g.ctrl&^(0xff<<shift) | value<<shift
 }
 
-func (t *Table[S]) firstFree(h uint64) (*group[S], uint64) {
-	at := (h >> h2Bits) & t.mask
+func firstFree[S any](groups []group[S], mask, h uint64) (*group[S], uint64) {
+	at := (h >> h2Bits) & mask
 	for step := uint64(1); ; step++ {
-		g := &t.groups[at]
+		g := &groups[at]
 		if m := matchFree(g.ctrl); m != 0 {
 			return g, slotOf(m)
 		}
-		at = (at + step) & t.mask
+		at = (at + step) & mask
 	}
 }
 
@@ -134,10 +137,14 @@ func (t *Table[S]) Find(h uint64, eq func(*S) bool) *S {
 }
 
 func (t *Table[S]) locate(h uint64, eq func(*S) bool) (*group[S], uint64) {
+	if t.n == 0 {
+		return nil, 0
+	}
+	groups := t.groups()
 	h2 := h & h2Mask
 	at := (h >> h2Bits) & t.mask
 	for step := uint64(1); ; step++ {
-		g := &t.groups[at]
+		g := &groups[at]
 		for m := matchH2(g.ctrl, h2); m != 0; m &= m - 1 {
 			slot := slotOf(m)
 			if eq(&g.slots[slot]) {
@@ -160,10 +167,14 @@ type Entry[K comparable, V any] struct {
 // FindKey is Find for an Entry table. It compares keys directly instead of calling
 // a closure per candidate, which shows in the hottest lookups.
 func FindKey[K comparable, V any](t *Table[Entry[K, V]], h uint64, key K) *Entry[K, V] {
+	if t.n == 0 {
+		return nil
+	}
+	groups := t.groups()
 	h2 := h & h2Mask
 	at := (h >> h2Bits) & t.mask
 	for step := uint64(1); ; step++ {
-		g := &t.groups[at]
+		g := &groups[at]
 		for m := matchH2(g.ctrl, h2); m != 0; m &= m - 1 {
 			e := &g.slots[slotOf(m)]
 			if e.Key == key {
@@ -177,15 +188,21 @@ func FindKey[K comparable, V any](t *Table[Entry[K, V]], h uint64, key K) *Entry
 	}
 }
 
-// Insert returns a slot to fill for hash h, whose key must be absent.
-func (t *Table[S]) Insert(h uint64) (*S, error) {
-	g, slot := t.firstFree(h)
-	reusesTombstone := (g.ctrl>>(slot*8))&0xff == ctrlDeleted
-	if !reusesTombstone && t.growthLeft == 0 {
-		if err := t.makeRoom(); err != nil {
+// Insert returns a slot to fill for hash h, whose key must be absent. hash
+// must return the hash each slot was inserted under.
+func (t *Table[S]) Insert(a memory.Allocator, h uint64, hash func(*S) uint64) (*S, error) {
+	if t.store.Len() == 0 {
+		if err := t.rehash(a, 1, hash); err != nil {
 			return nil, err
 		}
-		g, slot = t.firstFree(h)
+	}
+	g, slot := firstFree(t.groups(), t.mask, h)
+	reusesTombstone := (g.ctrl>>(slot*8))&0xff == ctrlDeleted
+	if !reusesTombstone && t.growthLeft == 0 {
+		if err := t.makeRoom(a, hash); err != nil {
+			return nil, err
+		}
+		g, slot = firstFree(t.groups(), t.mask, h)
 		reusesTombstone = false
 	}
 	if !reusesTombstone {
@@ -197,11 +214,12 @@ func (t *Table[S]) Insert(h uint64) (*S, error) {
 	return &g.slots[slot], nil
 }
 
-func (t *Table[S]) makeRoom() error {
-	if capacity := len(t.groups) * groupGrowth; t.n <= capacity/2 {
-		return t.rehash(len(t.groups))
+func (t *Table[S]) makeRoom(a memory.Allocator, hash func(*S) uint64) error {
+	count := t.store.Len()
+	if t.n <= count*groupGrowth/2 {
+		return t.rehash(a, count, hash)
 	}
-	return t.rehash(2 * len(t.groups))
+	return t.rehash(a, 2*count, hash)
 }
 
 // Remove deletes the slot under hash h for which eq reports true and returns
@@ -225,24 +243,32 @@ func (t *Table[S]) Remove(h uint64, eq func(*S) bool) (S, bool) {
 	return removed, true
 }
 
-// Clip shrinks the table to the smallest size that holds the current entries.
-func (t *Table[S]) Clip() error {
+// Clip shrinks the table to the smallest size that holds the current entries,
+// releasing all of its memory when it is empty.
+func (t *Table[S]) Clip(a memory.Allocator, hash func(*S) uint64) error {
+	if t.n == 0 {
+		return t.Free(a)
+	}
 	count, err := groupsFor(t.n)
 	if err != nil {
 		return err
 	}
-	if count >= len(t.groups) {
+	if count >= t.store.Len() {
 		return nil
 	}
-	return t.rehash(count)
+	return t.rehash(a, count, hash)
 }
 
 // All calls yield with every slot until it returns false. A change to the set
 // of entries during the loop panics, reporting who as the modified container.
 func (t *Table[S]) All(who string, yield func(*S) bool) {
+	if t.n == 0 {
+		return
+	}
 	mods := t.mods
-	for i := range t.groups {
-		g := &t.groups[i]
+	groups := t.groups()
+	for i := range groups {
+		g := &groups[i]
 		for m := ^g.ctrl & msbs; m != 0; m &= m - 1 {
 			if !yield(&g.slots[slotOf(m)]) {
 				return
@@ -256,18 +282,19 @@ func (t *Table[S]) All(who string, yield func(*S) bool) {
 
 // Clear removes every entry, keeping the table's memory.
 func (t *Table[S]) Clear() {
-	clear(t.groups)
-	for i := range t.groups {
-		t.groups[i].ctrl = empties
+	groups := t.groups()
+	clear(groups)
+	for i := range groups {
+		groups[i].ctrl = empties
 	}
-	t.n, t.growthLeft = 0, len(t.groups)*groupGrowth
+	t.n, t.growthLeft = 0, len(groups)*groupGrowth
 	t.mods++
 }
 
-// Free releases the table. t must not be used afterwards.
-func (t *Table[S]) Free() error {
-	err := memory.FreeSlice(t.alloc, t.store)
-	t.store, t.groups, t.mask, t.n, t.growthLeft = memory.Slice[group[S]]{}, nil, 0, 0, 0
+// Free releases the table's memory, leaving it empty and ready for reuse.
+func (t *Table[S]) Free(a memory.Allocator) error {
+	err := memory.FreeSlice(a, t.store)
+	t.store, t.view, t.mask, t.n, t.growthLeft = memory.Slice[group[S]]{}, memory.View[group[S]]{}, 0, 0, 0
 	t.mods++
 	return err
 }
@@ -275,4 +302,9 @@ func (t *Table[S]) Free() error {
 // Touch loads the group hash h probes first and returns its control word. Loads
 // from several Touch calls run in parallel on an out-of-order core, so touching a
 // batch before searching it turns serial cache misses into overlapping ones.
-func (t *Table[S]) Touch(h uint64) uint64 { return t.groups[(h>>h2Bits)&t.mask].ctrl }
+func (t *Table[S]) Touch(h uint64) uint64 {
+	if t.n == 0 {
+		return 0
+	}
+	return t.groups()[(h>>h2Bits)&t.mask].ctrl
+}

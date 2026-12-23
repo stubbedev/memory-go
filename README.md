@@ -196,6 +196,29 @@ Registered types may hold memory handles such as `memory.String`; the `Value`
 copies the handle, not what it owns. `memory.CheckType` applies the same
 pointer check to any type.
 
+## Containers inside off-heap values
+
+A `vector.Vector` or `hashmap.Map` holds its allocator and Go slices or closures,
+so it lives on the Go heap and cannot be a field of an off-heap value.
+`hashmap.Inline` and `hashmap.InlineStrings` hold only handles and plain data, so
+they can: as fields of a value from `memory.New`, elements of a vector, or values
+of another map, which makes a whole `map[K]map[string]V` shape off-heap. Calls
+that allocate or free take the allocator, which must be the same on every call.
+The zero value is empty, holds no memory, and is ready for use, so a zeroed
+allocation needs no setup. An inline container is a handle: copying it copies
+the reference, not the entries.
+
+```go
+type node struct {
+	ID    uint32
+	Edges hashmap.Inline[uint32, float32]
+}
+n, err := memory.New[node](a)
+err = n.Value().Edges.Set(a, 7, 0.5)
+w, ok := n.Value().Edges.Get(7)
+err = n.Value().Edges.Free(a)
+```
+
 ## Pointer-holding types
 
 Types with strings, slices, maps, funcs or interfaces cannot live off-heap.
@@ -409,7 +432,7 @@ parent's add up to the true total, so pass both to `SyncMemoryLimit`.
 | --- | --- |
 | `memory` | Allocators, `Region` (anonymous or file-backed), the `Ptr`, `Ref`, `Slice`, `View`, `Index`, `String` and `Pinned` handles, and `Owned` |
 | `vector` | Growable slice: `Push`, `Pop`, `At`, `Ptr`, `Set`, `RemoveAt`, `DeleteFunc`, `Truncate`, `Reserve`, `Clip`, `All`, `Values`, `From`, and `Append` for bulk copies; `NewStable` never moves |
-| `hashmap` | Swiss table: `Map` for comparable keys with an optional `Hasher` such as `Int`, `Strings` for text keys looked up without allocating; `Contains`, `Keys`, `Values`, `Clear`, `Clip`, a capacity hint, `Map.GetOrSet` and `Map.Upsert` that hash once, and `Map.GetMany` for batched lookups that overlap their cache misses |
+| `hashmap` | Swiss table: `Map` for comparable keys with an optional `Hasher` such as `Int`, `Strings` for text keys looked up without allocating, `Inline` and `InlineStrings` to store inside off-heap values; `Contains`, `Keys`, `Values`, `Clear`, `Clip`, a capacity hint, `Map.GetOrSet` and `Map.Upsert` that hash once, and `Map.GetMany` for batched lookups that overlap their cache misses |
 | `btree` | Ordered map with `Min`, `Max`, `All`, `Keys`, `Values`, `From`, `Range` and `Backward` |
 | `intern` | One copy of each distinct string, named by a 4-byte `Symbol` |
 | `bufpool` | Recycled byte buffers of power-of-two sizes, aligned for direct I/O |

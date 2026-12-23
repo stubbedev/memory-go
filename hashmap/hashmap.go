@@ -39,10 +39,14 @@ func Int[K Integer](seed uint64, key K) uint64 {
 // Iteration order is unspecified. Pointers into it are valid until the next
 // call that may grow or shrink it.
 type Map[K comparable, V any] struct {
-	table   *swiss.Table[swiss.Entry[K, V]]
+	alloc   memory.Allocator
 	hash    func(K) uint64
+	rehash  func(*entry[K, V]) uint64
+	table   swiss.Table[entry[K, V]]
 	touched uint64
 }
+
+type entry[K comparable, V any] = swiss.Entry[K, V]
 
 // New returns an empty Map with room for capacity entries, hashing with
 // hash/maphash.
@@ -59,102 +63,57 @@ func NewHashed[K comparable, V any](a memory.Allocator, capacity int, h Hasher[K
 }
 
 func build[K comparable, V any](a memory.Allocator, capacity int, hash func(K) uint64) (*Map[K, V], error) {
-	table, err := swiss.New(a, capacity, func(e *swiss.Entry[K, V]) uint64 { return hash(e.Key) })
-	if err != nil {
+	m := &Map[K, V]{alloc: a, hash: hash, rehash: func(e *entry[K, V]) uint64 { return hash(e.Key) }}
+	if err := m.table.Reserve(a, capacity, m.rehash); err != nil {
 		return nil, err
 	}
-	return &Map[K, V]{table: table, hash: hash}, nil
+	return m, nil
 }
 
 // Len returns the number of entries.
 func (m *Map[K, V]) Len() int { return m.table.Len() }
 
-func (m *Map[K, V]) find(key K, h uint64) *swiss.Entry[K, V] {
-	return swiss.FindKey(m.table, h, key)
-}
-
 // Get returns the value for key, or reports false if key is absent.
-func (m *Map[K, V]) Get(key K) (V, bool) {
-	if e := m.find(key, m.hash(key)); e != nil {
-		return e.Value, true
-	}
-	var zero V
-	return zero, false
-}
+func (m *Map[K, V]) Get(key K) (V, bool) { return valueOf(swiss.FindKey(&m.table, m.hash(key), key)) }
 
 // Contains reports whether key is present.
-func (m *Map[K, V]) Contains(key K) bool { return m.find(key, m.hash(key)) != nil }
+func (m *Map[K, V]) Contains(key K) bool { return swiss.FindKey(&m.table, m.hash(key), key) != nil }
 
 // Ptr returns a pointer to the value for key, or reports false if key is
 // absent.
-func (m *Map[K, V]) Ptr(key K) (*V, bool) {
-	e := m.find(key, m.hash(key))
-	if e == nil {
-		return nil, false
-	}
-	return &e.Value, true
-}
+func (m *Map[K, V]) Ptr(key K) (*V, bool) { return ptrOf(swiss.FindKey(&m.table, m.hash(key), key)) }
 
 // Set stores value under key.
-func (m *Map[K, V]) Set(key K, value V) error {
-	h := m.hash(key)
-	if e := m.find(key, h); e != nil {
-		*e = swiss.Entry[K, V]{Key: key, Value: value}
-		return nil
-	}
-	return m.insert(key, h, value)
-}
+func (m *Map[K, V]) Set(key K, value V) error { return m.writer().set(key, m.hash(key), value) }
 
-func (m *Map[K, V]) insert(key K, h uint64, value V) error {
-	e, err := m.table.Insert(h)
-	if err != nil {
-		return err
-	}
-	*e = swiss.Entry[K, V]{Key: key, Value: value}
-	return nil
+func (m *Map[K, V]) writer() writer[K, V] {
+	return writer[K, V]{table: &m.table, alloc: m.alloc, rehash: m.rehash}
 }
 
 // GetOrSet returns the value for key and true if key is present. Otherwise it stores
 // value and returns it and false, hashing key only once either way.
 func (m *Map[K, V]) GetOrSet(key K, value V) (V, bool, error) {
-	h := m.hash(key)
-	if e := m.find(key, h); e != nil {
-		return e.Value, true, nil
-	}
-	return value, false, m.insert(key, h, value)
+	return m.writer().getOrSet(key, m.hash(key), value)
 }
 
 // Upsert stores f(old, true) under key if key is present, and f(zero, false)
 // otherwise, hashing key only once. f must not modify m.
 func (m *Map[K, V]) Upsert(key K, f func(old V, found bool) V) error {
-	h := m.hash(key)
-	if e := m.find(key, h); e != nil {
-		e.Value = f(e.Value, true)
-		return nil
-	}
-	var zero V
-	return m.insert(key, h, f(zero, false))
+	return m.writer().upsert(key, m.hash(key), f)
 }
 
 // Clear removes every entry, keeping the memory for reuse.
 func (m *Map[K, V]) Clear() { m.table.Clear() }
 
 // Clip shrinks the table to the smallest size that holds the current entries.
-func (m *Map[K, V]) Clip() error { return m.table.Clip() }
+func (m *Map[K, V]) Clip() error { return m.table.Clip(m.alloc, m.rehash) }
 
 // Delete removes key and reports whether it was present.
-func (m *Map[K, V]) Delete(key K) bool {
-	_, ok := m.table.Remove(m.hash(key), func(e *swiss.Entry[K, V]) bool { return e.Key == key })
-	return ok
-}
+func (m *Map[K, V]) Delete(key K) bool { return remove(&m.table, key, m.hash(key)) }
 
 // All yields every key and value. Updating the value of an existing key
 // during the loop is allowed; adding or deleting keys, or Clip, panics.
-func (m *Map[K, V]) All() iter.Seq2[K, V] {
-	return func(yield func(K, V) bool) {
-		m.table.All("hashmap", func(e *swiss.Entry[K, V]) bool { return yield(e.Key, e.Value) })
-	}
-}
+func (m *Map[K, V]) All() iter.Seq2[K, V] { return all(&m.table) }
 
 // Keys yields every key.
 func (m *Map[K, V]) Keys() iter.Seq[K] { return seq.Keys(m.All()) }
@@ -163,7 +122,7 @@ func (m *Map[K, V]) Keys() iter.Seq[K] { return seq.Keys(m.All()) }
 func (m *Map[K, V]) Values() iter.Seq[V] { return seq.Values(m.All()) }
 
 // Free releases the entries. m must not be used afterwards.
-func (m *Map[K, V]) Free() error { return m.table.Free() }
+func (m *Map[K, V]) Free() error { return m.table.Free(m.alloc) }
 
 const batchSize = 16
 
@@ -183,13 +142,72 @@ func (m *Map[K, V]) GetMany(keys []K, values []V, found []bool) {
 		}
 		m.touched = touched
 		for i, key := range batch {
-			e := m.find(key, hashes[i])
-			if e == nil {
-				var zero V
-				values[start+i], found[start+i] = zero, false
-				continue
-			}
-			values[start+i], found[start+i] = e.Value, true
+			values[start+i], found[start+i] = valueOf(swiss.FindKey(&m.table, hashes[i], key))
 		}
+	}
+}
+
+func valueOf[K comparable, V any](e *entry[K, V]) (V, bool) {
+	if e == nil {
+		var zero V
+		return zero, false
+	}
+	return e.Value, true
+}
+
+func ptrOf[K comparable, V any](e *entry[K, V]) (*V, bool) {
+	if e == nil {
+		return nil, false
+	}
+	return &e.Value, true
+}
+
+type writer[K comparable, V any] struct {
+	table  *swiss.Table[entry[K, V]]
+	alloc  memory.Allocator
+	rehash func(*entry[K, V]) uint64
+}
+
+func (w writer[K, V]) set(key K, h uint64, value V) error {
+	if e := swiss.FindKey(w.table, h, key); e != nil {
+		*e = entry[K, V]{Key: key, Value: value}
+		return nil
+	}
+	return w.insert(key, h, value)
+}
+
+func (w writer[K, V]) insert(key K, h uint64, value V) error {
+	e, err := w.table.Insert(w.alloc, h, w.rehash)
+	if err != nil {
+		return err
+	}
+	*e = entry[K, V]{Key: key, Value: value}
+	return nil
+}
+
+func (w writer[K, V]) getOrSet(key K, h uint64, value V) (V, bool, error) {
+	if e := swiss.FindKey(w.table, h, key); e != nil {
+		return e.Value, true, nil
+	}
+	return value, false, w.insert(key, h, value)
+}
+
+func (w writer[K, V]) upsert(key K, h uint64, f func(old V, found bool) V) error {
+	if e := swiss.FindKey(w.table, h, key); e != nil {
+		e.Value = f(e.Value, true)
+		return nil
+	}
+	var zero V
+	return w.insert(key, h, f(zero, false))
+}
+
+func remove[K comparable, V any](t *swiss.Table[entry[K, V]], key K, h uint64) bool {
+	_, ok := t.Remove(h, func(e *entry[K, V]) bool { return e.Key == key })
+	return ok
+}
+
+func all[K comparable, V any](t *swiss.Table[entry[K, V]]) iter.Seq2[K, V] {
+	return func(yield func(K, V) bool) {
+		t.All("hashmap", func(e *entry[K, V]) bool { return yield(e.Key, e.Value) })
 	}
 }

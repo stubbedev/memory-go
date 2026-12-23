@@ -24,10 +24,12 @@ type Symbol uint32
 
 // Table holds interned strings until Free. It is not safe for concurrent use.
 type Table struct {
-	seed  maphash.Seed
-	text  *chunks.Chunks[byte]
-	names *vector.Vector[memory.View[byte]]
-	table *swiss.Table[Symbol]
+	alloc  memory.Allocator
+	seed   maphash.Seed
+	text   *chunks.Chunks[byte]
+	names  *vector.Vector[memory.View[byte]]
+	table  swiss.Table[Symbol]
+	rehash func(*Symbol) uint64
 }
 
 // New returns an empty Table.
@@ -40,11 +42,8 @@ func New(a memory.Allocator) (*Table, error) {
 	if err != nil {
 		return nil, errors.Join(err, text.Free())
 	}
-	t := &Table{seed: maphash.MakeSeed(), text: text, names: names}
-	t.table, err = swiss.New(a, 0, func(s *Symbol) uint64 { return maphash.String(t.seed, t.Text(*s)) })
-	if err != nil {
-		return nil, errors.Join(err, names.Free(), text.Free())
-	}
+	t := &Table{alloc: a, seed: maphash.MakeSeed(), text: text, names: names}
+	t.rehash = func(s *Symbol) uint64 { return maphash.String(t.seed, t.Text(*s)) }
 	return t, nil
 }
 
@@ -87,7 +86,7 @@ func (t *Table) Intern(text string) (Symbol, error) {
 		return 0, err
 	}
 	copy(view.Elems(), text)
-	slot, err := t.table.Insert(h)
+	slot, err := t.table.Insert(t.alloc, h, t.rehash)
 	if err != nil {
 		return 0, err
 	}
@@ -101,5 +100,5 @@ func (t *Table) Intern(text string) (Symbol, error) {
 
 // Free releases every string. t must not be used afterwards.
 func (t *Table) Free() error {
-	return errors.Join(t.table.Free(), t.names.Free(), t.text.Free())
+	return errors.Join(t.table.Free(t.alloc), t.names.Free(), t.text.Free())
 }

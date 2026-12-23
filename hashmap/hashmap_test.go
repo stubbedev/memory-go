@@ -2,6 +2,7 @@ package hashmap_test
 
 import (
 	"errors"
+	"iter"
 	"maps"
 	"testing"
 
@@ -79,7 +80,18 @@ func TestMatchesMapOnGuarded(t *testing.T) {
 	matchesMap(t, m, testkit.Seed(3, 1<<16))
 }
 
-func matchesMap(t *testing.T, m *hashmap.Map[key, uint64], data []byte) {
+type mapUnderTest interface {
+	Len() int
+	Get(key) (uint64, bool)
+	Set(key, uint64) error
+	Delete(key) bool
+	Clip() error
+	All() iter.Seq2[key, uint64]
+	Keys() iter.Seq[key]
+	Values() iter.Seq[uint64]
+}
+
+func matchesMap(t *testing.T, m mapUnderTest, data []byte) {
 	t.Helper()
 	ops := testkit.NewOps(data)
 	randomKey := func() key { return key{A: uint16(ops.Int(600)), B: [2]int8{int8(ops.Int(3))}} }
