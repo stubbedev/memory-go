@@ -29,15 +29,35 @@ var (
 )
 
 type regionHeader struct {
-	magic       [8]byte
-	order       uint32
-	version     uint32
-	elemAlign   uint32
+	magic   [8]byte
+	order   uint32
+	version uint32
+	elem    elemStamp
+	length  uint64
+	_       [16]byte
+}
+
+type elemStamp struct {
+	align       uint32
 	_           uint32
-	elemSize    uint64
+	size        uint64
 	fingerprint uint64
-	length      uint64
-	_           [16]byte
+}
+
+func stampOf(t reflect.Type) elemStamp {
+	return elemStamp{align: uint32(t.Align()), size: uint64(t.Size()), fingerprint: fingerprint(t)}
+}
+
+func (s *elemStamp) differs(t reflect.Type, want *elemStamp) string {
+	switch {
+	case s.size != want.size:
+		return fmt.Sprintf("holds %d-byte elements, %s is %d bytes", s.size, t, want.size)
+	case s.align != want.align:
+		return fmt.Sprintf("holds elements aligned to %d bytes, %s is aligned to %d", s.align, t, want.align)
+	case s.fingerprint != want.fingerprint:
+		return "field layout differs from " + t.String()
+	}
+	return ""
 }
 
 type regionFile struct {
@@ -52,13 +72,7 @@ func (h *regionHeader) bytes() []byte {
 func (r *Region[T]) header() *regionHeader { return (*regionHeader)(r.start()) }
 
 func headerFor(t reflect.Type) regionHeader {
-	h := regionHeader{
-		order:       regionOrder,
-		version:     regionVersion,
-		elemAlign:   uint32(t.Align()),
-		elemSize:    uint64(t.Size()),
-		fingerprint: fingerprint(t),
-	}
+	h := regionHeader{order: regionOrder, version: regionVersion, elem: stampOf(t)}
 	copy(h.magic[:], regionMagic)
 	return h
 }
@@ -92,12 +106,9 @@ func (h *regionHeader) match(name string, t reflect.Type, want *regionHeader) er
 		return fmt.Errorf("memory: %s: written with the other byte order: %w", name, ErrNotRegionFile)
 	case h.version != want.version:
 		return fmt.Errorf("memory: %s: format version %d, want %d: %w", name, h.version, want.version, ErrNotRegionFile)
-	case h.elemSize != want.elemSize:
-		return fmt.Errorf("memory: %s: holds %d-byte elements, %s is %d bytes: %w", name, h.elemSize, t, want.elemSize, ErrRegionMismatch)
-	case h.elemAlign != want.elemAlign:
-		return fmt.Errorf("memory: %s: holds elements aligned to %d bytes, %s is aligned to %d: %w", name, h.elemAlign, t, want.elemAlign, ErrRegionMismatch)
-	case h.fingerprint != want.fingerprint:
-		return fmt.Errorf("memory: %s: field layout differs from %s: %w", name, t, ErrRegionMismatch)
+	}
+	if d := h.elem.differs(t, &want.elem); d != "" {
+		return fmt.Errorf("memory: %s: %s: %w", name, d, ErrRegionMismatch)
 	}
 	return nil
 }
@@ -127,7 +138,7 @@ func regionLength(name string, h *regionHeader, size int64) (int, error) {
 	if n > min(maxRegionLen, math.MaxInt) {
 		return 0, fmt.Errorf("memory: %s: length %d exceeds a region's %d: %w", name, n, uint64(maxRegionLen), ErrNotRegionFile)
 	}
-	if data := uint64(size - int64(regionHeaderSize)); n > data/max(h.elemSize, 1) {
+	if data := uint64(size - int64(regionHeaderSize)); n > data/max(h.elem.size, 1) {
 		return 0, fmt.Errorf("memory: %s: %d bytes of data is shorter than its %d elements: %w", name, data, n, ErrNotRegionFile)
 	}
 	return int(n), nil

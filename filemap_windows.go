@@ -29,3 +29,5 @@ func mapReadOnly(f *os.File, size int) (constMapping, error) {
 func (m constMapping) unmap() error {
 	return errors.Join(windows.UnmapViewOfFile(uintptr(m.p)), windows.CloseHandle(windows.Handle(m.section)))
 }
+
+func syncDir(string) error { return nil }

@@ -345,6 +345,19 @@ What is guaranteed:
 - One process at a time may `Grow` or `Truncate`; others see the length the file
   had when they opened it.
 
+#### Images
+
+An `Image` is an immutable set of typed sections of plain data, the format the
+frozen containers are stored in. `NewImageBuilder` and `MakeSection` fill
+sections from an allocator, `Build` seals them, `WriteFile` writes them to a
+temporary file, syncs it and renames it into place, and `OpenImage` maps the
+file back read-only. `Section[T]` returns a section as a `ConstView[T]` straight
+from the mapping, with no decoding and no Go heap. The file records a kind,
+checked on open, and the size, alignment and field layout of each section's
+type, checked by `Section`. Sections may not hold memory handles, whose addresses
+mean nothing in a file. The structure of a file is validated on open; the
+contents of its sections are trusted.
+
 #### Protection
 
 `Region.Freeze` makes a region read-only with `mprotect` or `VirtualProtect`, so

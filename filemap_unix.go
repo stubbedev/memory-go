@@ -3,7 +3,9 @@
 package memory
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -20,3 +22,11 @@ func mapReadOnly(f *os.File, size int) (constMapping, error) {
 }
 
 func (m constMapping) unmap() error { return unix.MunmapPtr(m.p, uintptr(m.size)) }
+
+func syncDir(path string) error {
+	d, err := os.Open(filepath.Clean(path))
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
+}
