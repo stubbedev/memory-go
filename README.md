@@ -243,6 +243,12 @@ the ordered iterators of `Tree`, and keys need only be plain data.
 `Symbol` the table assigned, so Symbols stored in files or sent to other
 processes resolve through `OpenFrozen` without loading the strings.
 
+`intern.Open(a, path, maxBytes)` is a `Table` that keeps interning but persists:
+each new string is appended to a file-backed region as it is interned, `Text`
+reads it from the mapping, and a reopened file gives back the same Symbols. Only
+the hash index is rebuilt on open, from the allocator. A string cut short by a
+crash is dropped on the next open, and `Sync` makes the strings durable.
+
 ## Containers inside off-heap values
 
 A `vector.Vector` or `hashmap.Map` holds its allocator and Go slices or closures,
@@ -495,7 +501,7 @@ parent's add up to the true total, so pass both to `SyncMemoryLimit`.
 | `vector` | Growable slice: `Push`, `Pop`, `At`, `Ptr`, `Set`, `RemoveAt`, `DeleteFunc`, `Truncate`, `Reserve`, `Clip`, `All`, `Values`, `Const`, `From`, and `Append` for bulk copies; `NewStable` never moves; `Inline` to store inside off-heap values |
 | `hashmap` | Swiss table: `Map` for comparable keys with an optional `Hasher` such as `Int`, `Strings` for text keys looked up without allocating, `Inline` and `InlineStrings` to store inside off-heap values; `Contains`, `Keys`, `Values`, `Clear`, `Clip`, a capacity hint, `Map.GetOrSet` and `Map.Upsert` that hash once, and `Map.GetMany` for batched lookups that overlap their cache misses; `Freeze` and `FreezeStrings` for immutable maps in an `Image` |
 | `btree` | Ordered map with `Min`, `Max`, `All`, `Keys`, `Values`, `From`, `Range` and `Backward`; `Freeze` for an immutable one in an `Image` |
-| `intern` | One copy of each distinct string, named by a 4-byte `Symbol`; `Freeze` for an immutable table in an `Image` |
+| `intern` | One copy of each distinct string, named by a 4-byte `Symbol`; `Open` for a table whose strings and Symbols persist in a file, `Freeze` for an immutable one in an `Image` |
 | `bufpool` | Recycled byte buffers of power-of-two sizes, aligned for direct I/O |
 | `ring` | Bounded lock-free queue from one goroutine to one other |
 | `linkedlist` | Doubly linked list in one pooled node vector linked by index; freed nodes are reused, `Clip` compacts |

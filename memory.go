@@ -164,6 +164,10 @@ func (v View[T]) Elems() []T { return unsafe.Slice(v.p, v.n) }
 // freed.
 func (s Slice[T]) View(from, to int) View[T] { return viewOf(s.Elems()[from:to:to]) }
 
+// View returns a handle to elements [from, to) of v. It panics if the range is
+// out of bounds.
+func (v View[T]) View(from, to int) View[T] { return viewOf(v.Elems()[from:to:to]) }
+
 func viewOf[T any](elems []T) View[T] {
 	if len(elems) == 0 {
 		return View[T]{}

@@ -26,10 +26,16 @@ type Symbol uint32
 type Table struct {
 	alloc  memory.Allocator
 	seed   maphash.Seed
-	text   *chunks.Chunks[byte]
-	names  *vector.Vector[memory.View[byte]]
+	text   textStore
+	names  vector.Inline[memory.View[byte]]
 	table  swiss.Table[Symbol]
 	rehash func(*Symbol) uint64
+}
+
+type textStore interface {
+	add(text string) (memory.View[byte], error)
+	sync() error
+	free() error
 }
 
 // New returns an empty Table.
@@ -38,13 +44,13 @@ func New(a memory.Allocator) (*Table, error) {
 	if err != nil {
 		return nil, err
 	}
-	names, err := vector.New[memory.View[byte]](a, 0)
-	if err != nil {
-		return nil, errors.Join(err, text.Free())
-	}
-	t := &Table{alloc: a, seed: maphash.MakeSeed(), text: text, names: names}
+	return newTable(a, chunkStore{text}), nil
+}
+
+func newTable(a memory.Allocator, text textStore) *Table {
+	t := &Table{alloc: a, seed: maphash.MakeSeed(), text: text}
 	t.rehash = func(s *Symbol) uint64 { return maphash.String(t.seed, t.Text(*s)) }
-	return t, nil
+	return t
 }
 
 // Len returns the number of distinct strings.
@@ -75,33 +81,61 @@ func (t *Table) Intern(text string) (Symbol, error) {
 	if s := t.find(text, h); s != nil {
 		return *s, nil
 	}
-	if int64(t.names.Len()) >= math.MaxUint32-1 {
-		return 0, fmt.Errorf("intern: %d strings: %w", t.names.Len(), memory.ErrTooLarge)
-	}
-	if err := t.names.Reserve(t.names.Len() + 1); err != nil {
+	if err := t.reserve(); err != nil {
 		return 0, err
 	}
-	view, err := t.text.TakeView(len(text))
+	view, err := t.text.add(text)
 	if err != nil {
 		return 0, err
 	}
-	copy(view.Elems(), text)
+	return t.name(view, h)
+}
+
+func (t *Table) reserve() error {
+	n := t.names.Len()
+	if int64(n) >= math.MaxUint32-1 {
+		return fmt.Errorf("intern: %d strings: %w", n, memory.ErrTooLarge)
+	}
+	return errors.Join(t.names.Reserve(t.alloc, n+1), t.table.Reserve(t.alloc, n+1, t.rehash))
+}
+
+func (t *Table) name(view memory.View[byte], h uint64) (Symbol, error) {
+	if err := t.names.Push(t.alloc, view); err != nil {
+		return 0, err
+	}
 	slot, err := t.table.Insert(t.alloc, h, t.rehash)
 	if err != nil {
+		t.names.Truncate(t.names.Len() - 1)
 		return 0, err
 	}
-	if err := t.names.Push(view); err != nil {
-		return 0, err
-	}
-	sym := Symbol(t.names.Len()) //nolint:gosec // bounded above
+	sym := Symbol(t.names.Len()) //nolint:gosec // reserve bounds the count
 	*slot = sym
 	return sym, nil
 }
 
-// Free releases every string. t must not be used afterwards.
+// Sync writes the strings of a Table from Open through to stable storage,
+// returning once they are durable. It does nothing for a Table from New.
+func (t *Table) Sync() error { return t.text.sync() }
+
+// Free releases every string, and closes the file of a Table from Open. t must
+// not be used afterwards.
 func (t *Table) Free() error {
-	return errors.Join(t.table.Free(t.alloc), t.names.Free(), t.text.Free())
+	return errors.Join(t.table.Free(t.alloc), t.names.Free(t.alloc), t.text.free())
 }
+
+type chunkStore struct{ chunks *chunks.Chunks[byte] }
+
+func (s chunkStore) add(text string) (memory.View[byte], error) {
+	view, err := s.chunks.TakeView(len(text))
+	if err != nil {
+		return memory.View[byte]{}, err
+	}
+	copy(view.Elems(), text)
+	return view, nil
+}
+
+func (chunkStore) sync() error   { return nil }
+func (s chunkStore) free() error { return s.chunks.Free() }
 
 // Const is the read-only side of a string table, which Table and Frozen
 // satisfy.
