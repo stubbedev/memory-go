@@ -234,6 +234,11 @@ the layout of its key and value types, which `OpenFrozen` checks. A lookup in a
 table of 2¹⁶ `uint64` keys takes about 19 ns here, since it reads the offsets,
 keys and values sections.
 
+`btree.Freeze` does the same for an ordered map: the entries, in any order, sorted
+by the given comparison into a keys and a values section, searched by bisection.
+`btree.OpenFrozen` takes the same comparison. It supports `Get`, `Min`, `Max` and
+the ordered iterators of `Tree`, and keys need only be plain data.
+
 ## Containers inside off-heap values
 
 A `vector.Vector` or `hashmap.Map` holds its allocator and Go slices or closures,
@@ -484,8 +489,8 @@ parent's add up to the true total, so pass both to `SyncMemoryLimit`.
 | --- | --- |
 | `memory` | Allocators, `Region` (anonymous or file-backed), the `Ptr`, `Ref`, `Slice`, `View`, `Index`, `String` and `Pinned` handles, and `Owned` |
 | `vector` | Growable slice: `Push`, `Pop`, `At`, `Ptr`, `Set`, `RemoveAt`, `DeleteFunc`, `Truncate`, `Reserve`, `Clip`, `All`, `Values`, `Const`, `From`, and `Append` for bulk copies; `NewStable` never moves; `Inline` to store inside off-heap values |
-| `hashmap` | Swiss table: `Map` for comparable keys with an optional `Hasher` such as `Int`, `Strings` for text keys looked up without allocating, `Inline` and `InlineStrings` to store inside off-heap values; `Contains`, `Keys`, `Values`, `Clear`, `Clip`, a capacity hint, `Map.GetOrSet` and `Map.Upsert` that hash once, and `Map.GetMany` for batched lookups that overlap their cache misses |
-| `btree` | Ordered map with `Min`, `Max`, `All`, `Keys`, `Values`, `From`, `Range` and `Backward` |
+| `hashmap` | Swiss table: `Map` for comparable keys with an optional `Hasher` such as `Int`, `Strings` for text keys looked up without allocating, `Inline` and `InlineStrings` to store inside off-heap values; `Contains`, `Keys`, `Values`, `Clear`, `Clip`, a capacity hint, `Map.GetOrSet` and `Map.Upsert` that hash once, and `Map.GetMany` for batched lookups that overlap their cache misses; `Freeze` and `FreezeStrings` for immutable maps in an `Image` |
+| `btree` | Ordered map with `Min`, `Max`, `All`, `Keys`, `Values`, `From`, `Range` and `Backward`; `Freeze` for an immutable one in an `Image` |
 | `intern` | One copy of each distinct string, named by a 4-byte `Symbol` |
 | `bufpool` | Recycled byte buffers of power-of-two sizes, aligned for direct I/O |
 | `ring` | Bounded lock-free queue from one goroutine to one other |
