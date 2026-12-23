@@ -204,6 +204,36 @@ only reads takes one, so it can be handed a `Map`, an `Inline` or a frozen map a
 cannot change the entries through it short of a type assertion. `Vector.Const`
 and `Inline.Const` return a `memory.ConstView`.
 
+## Frozen containers
+
+A lookup table built once and read many times, such as a dictionary, a routing
+table or an index shipped with a binary, does not need to be a mutable hash table
+rebuilt at every start. `hashmap.Freeze` and `hashmap.FreezeStrings` build an
+immutable map into a `memory.Image`: a hash index of 4 bytes per entry, the keys
+and the values, each one contiguous section. `WriteFile` saves it atomically, and
+`OpenFrozen` and `OpenFrozenStrings` map the file read-only, so it loads in the
+time it takes to map a file, costs the Go heap nothing, and is shared through the
+page cache by every process that maps it.
+
+```go
+f, err := hashmap.Freeze(a, m.All()) // or maps.All(goMap), or any iter.Seq2
+err = f.WriteFile("table.img")
+err = f.Close()
+
+g, err := hashmap.OpenFrozen[uint64, uint32]("table.img")
+v, ok := g.Get(42)
+```
+
+The index hashes key bytes with a function that is the same in every process and
+on every platform, so keys must be compared by their bytes: integers, booleans,
+and arrays and structs of them without padding. Floats and padded structs return
+`ErrKeyLayout`; a key given twice `ErrDuplicateKey`. Values must be plain data. A
+bucket holds at most 32 keys, and the layout depends only on the entries, so the
+same entries always write the same file. A file is tied to the byte order and to
+the layout of its key and value types, which `OpenFrozen` checks. A lookup in a
+table of 2¹⁶ `uint64` keys takes about 19 ns here, since it reads the offsets,
+keys and values sections.
+
 ## Containers inside off-heap values
 
 A `vector.Vector` or `hashmap.Map` holds its allocator and Go slices or closures,
