@@ -89,10 +89,7 @@ type InlineStrings[V any] struct {
 }
 
 func (m *InlineStrings[V]) rehash() func(*stringSlot[V]) uint64 {
-	if m.seed == (maphash.Seed{}) {
-		m.seed = maphash.MakeSeed()
-	}
-	seed := m.seed
+	seed := seeded(&m.seed)
 	return func(s *stringSlot[V]) uint64 { return maphash.String(seed, s.key.String()) }
 }
 

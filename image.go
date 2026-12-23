@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -285,13 +286,7 @@ func (h *imageHeader) match(name, kind string, size int64) error {
 	return nil
 }
 
-func kindName(k [imageKindSize]byte) string {
-	n := 0
-	for n < len(k) && k[n] != 0 {
-		n++
-	}
-	return string(k[:n])
-}
+func kindName(k [imageKindSize]byte) string { return string(bytes.TrimRight(k[:], "\x00")) }
 
 func mappedSections(name string, m constMapping, h *imageHeader) ([]imageSection, error) {
 	size := uint64(m.size)

@@ -274,7 +274,7 @@ func (f *FrozenStrings[V]) Close() error { return f.image.Close() }
 func (f *FrozenStrings[V]) Len() int { return f.keys.Len() }
 
 func (f *FrozenStrings[V]) find(key string) int {
-	from, to := f.index.Bucket(unsafe.Slice(unsafe.StringData(key), len(key)))
+	from, to := f.index.Bucket(frozen.TextBytes(key))
 	for i := from; i < to; i++ {
 		if f.keys.At(i) == key {
 			return i

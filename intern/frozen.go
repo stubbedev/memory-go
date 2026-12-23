@@ -3,7 +3,6 @@ package intern
 import (
 	"errors"
 	"fmt"
-	"unsafe"
 
 	memory "github.com/stubbedev/memory-go"
 	"github.com/stubbedev/memory-go/internal/frozen"
@@ -24,15 +23,13 @@ type Frozen struct {
 	text  frozen.Text
 }
 
-func textBytes(s string) []byte { return unsafe.Slice(unsafe.StringData(s), len(s)) }
-
 // Freeze builds a Frozen holding t's strings under their Symbols, in memory
 // from a.
 func Freeze(a memory.Allocator, t *Table) (*Frozen, error) {
 	n := t.Len()
 	text := func(i int) string { return t.Text(Symbol(i + 1)) } //nolint:gosec // Intern bounds the count
 	img, err := frozen.Build(a, frozenKind, func(b *memory.ImageBuilder) error {
-		order, err := frozen.MakeIndex(a, b, n, func(i int) []byte { return textBytes(text(i)) })
+		order, err := frozen.MakeIndex(a, b, n, func(i int) []byte { return frozen.TextBytes(text(i)) })
 		if err != nil {
 			return err
 		}
@@ -100,7 +97,7 @@ func (f *Frozen) Text(s Symbol) string { return f.text.At(int(s) - 1) }
 
 // Lookup returns the Symbol of text, or reports false if it is absent.
 func (f *Frozen) Lookup(text string) (Symbol, bool) {
-	from, to := f.index.Bucket(textBytes(text))
+	from, to := f.index.Bucket(frozen.TextBytes(text))
 	for i := from; i < to; i++ {
 		if s := f.slots.At(i); f.Text(s) == text {
 			return s, true

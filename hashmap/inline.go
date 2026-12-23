@@ -25,15 +25,19 @@ type Inline[K comparable, V any] struct {
 func (m *Inline[K, V]) hash(key K) uint64 { return maphash.Comparable(m.seed, key) }
 
 func (m *Inline[K, V]) writer(a memory.Allocator) writer[K, V] {
-	if m.seed == (maphash.Seed{}) {
-		m.seed = maphash.MakeSeed()
-	}
-	seed := m.seed
+	seed := seeded(&m.seed)
 	return writer[K, V]{
 		table:  &m.table,
 		alloc:  a,
 		rehash: func(e *entry[K, V]) uint64 { return maphash.Comparable(seed, e.Key) },
 	}
+}
+
+func seeded(seed *maphash.Seed) maphash.Seed {
+	if *seed == (maphash.Seed{}) {
+		*seed = maphash.MakeSeed()
+	}
+	return *seed
 }
 
 // Len returns the number of entries.
