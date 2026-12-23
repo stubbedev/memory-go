@@ -49,6 +49,7 @@ fuzz time="30s":
     go test ./hashmap -run='^$' -fuzz='^FuzzInlineMatchesMap$' -fuzztime={{time}}
     go test ./hashmap -run='^$' -fuzz='^FuzzInlineStringsMatchesMap$' -fuzztime={{time}}
     go test ./btree -run='^$' -fuzz='^FuzzMatchesModel$' -fuzztime={{time}}
+    go test ./btree -run='^$' -fuzz='^FuzzInlineMatchesModel$' -fuzztime={{time}}
     go test ./intern -run='^$' -fuzz='^FuzzMatchesModel$' -fuzztime={{time}}
     go test ./linkedlist -run='^$' -fuzz='^FuzzMatchesSlice$' -fuzztime={{time}}
     go test ./minheap -run='^$' -fuzz='^FuzzMatchesSortedSlice$' -fuzztime={{time}}

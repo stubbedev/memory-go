@@ -253,10 +253,10 @@ crash is dropped on the next open, and `Sync` makes the strings durable.
 
 A `vector.Vector` or `hashmap.Map` holds its allocator and Go slices or closures,
 so it lives on the Go heap and cannot be a field of an off-heap value.
-`vector.Inline`, `hashmap.Inline` and `hashmap.InlineStrings` hold only handles
-and plain data, so they can: as fields of a value from `memory.New`, elements of a vector, or values
-of another map, which makes a whole `map[K][]V` or `map[K]map[string]V` shape
-off-heap. Calls
+`vector.Inline`, `hashmap.Inline`, `hashmap.InlineStrings`, `btree.Inline` and
+`pool.Inline` hold only handles and plain data, so they can: as fields of a value
+from `memory.New`, elements of a vector, or values of another map, which makes a
+whole `map[K][]V`, `map[K]map[string]V` or map of ordered maps off-heap. Calls
 that allocate or free take the allocator, which must be the same on every call.
 The zero value is empty, holds no memory, and is ready for use, so a zeroed
 allocation needs no setup. An inline container is a handle: copying it copies
@@ -271,6 +271,19 @@ n, err := memory.New[node](a)
 err = n.Value().Edges.Set(a, 7, 0.5)
 w, ok := n.Value().Edges.Get(7)
 err = n.Value().Edges.Free(a)
+```
+
+A `btree.Tree` is sorted by a function, which an off-heap value cannot hold, so
+`btree.Inline` takes its order as a type: `btree.Ordered[K]` for `cmp.Compare`,
+or any type whose zero value has a `Compare(a, b K) int` method. The indirect call
+makes it about 5% slower than a `Tree`. The zero `pool.Inline` is not usable;
+`pool.MakeInline(chunkSize)` returns one that allocates nothing until its first
+`Get`.
+
+```go
+type series struct {
+	Points btree.Inline[int64, float64, btree.Ordered[int64]]
+}
 ```
 
 ## Pointer-holding types
@@ -504,7 +517,7 @@ parent's add up to the true total, so pass both to `SyncMemoryLimit`.
 | `memory` | Allocators, `Region` (anonymous or file-backed), the `Ptr`, `Ref`, `Slice`, `View`, `Index`, `String` and `Pinned` handles, and `Owned` |
 | `vector` | Growable slice: `Push`, `Pop`, `At`, `Ptr`, `Set`, `RemoveAt`, `DeleteFunc`, `Truncate`, `Reserve`, `Clip`, `All`, `Values`, `Const`, `From`, and `Append` for bulk copies; `NewStable` never moves; `Inline` to store inside off-heap values |
 | `hashmap` | Swiss table: `Map` for comparable keys with an optional `Hasher` such as `Int`, `Strings` for text keys looked up without allocating, `Inline` and `InlineStrings` to store inside off-heap values; `Contains`, `Keys`, `Values`, `Clear`, `Clip`, a capacity hint, `Map.GetOrSet` and `Map.Upsert` that hash once, and `Map.GetMany` for batched lookups that overlap their cache misses; `Freeze` and `FreezeStrings` for immutable maps in an `Image` |
-| `btree` | Ordered map with `Min`, `Max`, `All`, `Keys`, `Values`, `From`, `Range` and `Backward`; `Freeze` for an immutable one in an `Image` |
+| `btree` | Ordered map with `Min`, `Max`, `All`, `Keys`, `Values`, `From`, `Range` and `Backward`; `Inline` to store inside off-heap values, `Freeze` for an immutable one in an `Image` |
 | `intern` | One copy of each distinct string, named by a 4-byte `Symbol`; `Open` for a table whose strings and Symbols persist in a file, `Freeze` for an immutable one in an `Image` |
 | `bufpool` | Recycled byte buffers of power-of-two sizes, aligned for direct I/O |
 | `ring` | Bounded lock-free queue from one goroutine to one other |

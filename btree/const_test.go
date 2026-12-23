@@ -117,3 +117,5 @@ func TestFrozenEmptyAndRejects(t *testing.T) {
 		t.Errorf("handle value: err = %v, want ErrHoldsPointers", err)
 	}
 }
+
+var _ btree.Const[int, int] = (*btree.Inline[int, int, btree.Ordered[int]])(nil)

@@ -151,7 +151,13 @@ func TestMatchesModelOnGuarded(t *testing.T) {
 	matchesModel(t, newTree(t, memtest.Guarded(t)), testkit.Seed(11, 1<<16))
 }
 
-func matchesModel(t *testing.T, tr *btree.Tree[uint64, uint64], data []byte) {
+type treeUnderTest interface {
+	btree.Const[uint64, uint64]
+	Set(key, value uint64) error
+	Delete(key uint64) bool
+}
+
+func matchesModel(t *testing.T, tr treeUnderTest, data []byte) {
 	t.Helper()
 	model := map[uint64]uint64{}
 	ops := testkit.NewOps(data)

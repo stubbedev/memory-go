@@ -6,6 +6,7 @@
 package btree
 
 import (
+	"cmp"
 	"errors"
 	"iter"
 
@@ -33,40 +34,183 @@ type children[K, V any] struct {
 	c [maxKeys + 1]pool.Item[node[K, V]]
 }
 
+type compare[K any] func(a, b K) int
+
+type tree[K, V any] struct {
+	nodes pool.Inline[node[K, V]]
+	kids  pool.Inline[children[K, V]]
+	root  pool.Item[node[K, V]]
+	n     int
+	mods  uint
+	made  bool
+}
+
+func makeTree[K, V any]() (tree[K, V], error) {
+	nodes, err := pool.MakeInline[node[K, V]](nodeGrow)
+	if err != nil {
+		return tree[K, V]{}, err
+	}
+	kids, err := pool.MakeInline[children[K, V]](kidsGrow)
+	if err != nil {
+		return tree[K, V]{}, err
+	}
+	return tree[K, V]{nodes: nodes, kids: kids, made: true}, nil
+}
+
 // Tree is an ordered map with off-heap entries, sorted by the function given to
 // New. It is not safe for concurrent use. Pointers from Ptr are valid until the
 // next insertion or deletion.
 type Tree[K, V any] struct {
-	nodes *pool.Pool[node[K, V]]
-	kids  *pool.Pool[children[K, V]]
-	cmp   func(a, b K) int
-	root  pool.Item[node[K, V]]
-	n     int
-	mods  uint
+	alloc memory.Allocator
+	cmp   compare[K]
+	t     tree[K, V]
 }
 
 // New returns an empty Tree ordered by cmp, which returns a negative number when
 // a sorts before b, zero when they are equal and a positive number otherwise.
 func New[K, V any](a memory.Allocator, cmp func(a, b K) int) (*Tree[K, V], error) {
-	nodes, err := pool.New[node[K, V]](a, nodeGrow)
+	t, err := makeTree[K, V]()
 	if err != nil {
 		return nil, err
 	}
-	kids, err := pool.New[children[K, V]](a, kidsGrow)
-	if err != nil {
-		return nil, errors.Join(err, nodes.Free())
-	}
-	return &Tree[K, V]{nodes: nodes, kids: kids, cmp: cmp}, nil
+	return &Tree[K, V]{alloc: a, cmp: cmp, t: t}, nil
 }
 
 // Len returns the number of entries.
-func (t *Tree[K, V]) Len() int { return t.n }
+func (t *Tree[K, V]) Len() int { return t.t.n }
 
-func (t *Tree[K, V]) search(x *node[K, V], key K) (int, bool) {
+// Ptr returns a pointer to the value for key, or reports false if key is absent.
+func (t *Tree[K, V]) Ptr(key K) (*V, bool) { return t.t.ptr(key, t.cmp) }
+
+// Get returns the value for key, or reports false if key is absent.
+func (t *Tree[K, V]) Get(key K) (V, bool) { return t.t.get(key, t.cmp) }
+
+// Set stores value under key.
+func (t *Tree[K, V]) Set(key K, value V) error { return t.t.set(t.alloc, key, value, t.cmp) }
+
+// Delete removes key and reports whether it was present.
+func (t *Tree[K, V]) Delete(key K) bool { return t.t.delete(key, t.cmp) }
+
+// Min returns the smallest key and its value, or reports false if t is empty.
+func (t *Tree[K, V]) Min() (K, V, bool) { return t.t.min() }
+
+// Max returns the largest key and its value, or reports false if t is empty.
+func (t *Tree[K, V]) Max() (K, V, bool) { return t.t.max() }
+
+// All yields every entry in ascending key order. Updating a value during the
+// loop is allowed; adding or deleting keys panics.
+func (t *Tree[K, V]) All() iter.Seq2[K, V] { return t.t.all() }
+
+// From yields the entries with keys at or above from, in ascending key order,
+// seeking directly to the first. Updating a value during the loop is allowed;
+// adding or deleting keys panics.
+func (t *Tree[K, V]) From(from K) iter.Seq2[K, V] { return t.t.from(from, t.cmp) }
+
+// Range yields the entries with keys in [from, to), in ascending key order,
+// under the same rules as From.
+func (t *Tree[K, V]) Range(from, to K) iter.Seq2[K, V] { return t.t.between(from, to, t.cmp) }
+
+// Backward yields every entry in descending key order, under the same rules as
+// All.
+func (t *Tree[K, V]) Backward() iter.Seq2[K, V] { return t.t.backward() }
+
+// Keys yields every key in ascending order, under the same rules as All.
+func (t *Tree[K, V]) Keys() iter.Seq[K] { return seq.Keys(t.All()) }
+
+// Values yields every value in ascending key order, under the same rules as
+// All.
+func (t *Tree[K, V]) Values() iter.Seq[V] { return seq.Values(t.All()) }
+
+// Free releases every entry. t must not be used afterwards.
+func (t *Tree[K, V]) Free() error { return t.t.free(t.alloc) }
+
+// Order sorts the keys of an Inline. An Inline stores no Order, so its zero
+// value must be usable: Compare returns a negative number when a sorts before
+// b, zero when they are equal and a positive number otherwise.
+type Order[K any] interface {
+	Compare(a, b K) int
+}
+
+// Ordered is the Order of cmp.Compare.
+type Ordered[K cmp.Ordered] struct{}
+
+// Compare returns cmp.Compare(a, b).
+func (Ordered[K]) Compare(a, b K) int { return cmp.Compare(a, b) }
+
+// Inline is a Tree that holds no Go pointers, so it may be stored off-heap: as a
+// field of a value from memory.New, an element of a vector or the value of a
+// map. Its keys are sorted by O, a type rather than a function so that no
+// function value has to be stored. Calls that may allocate or free take the
+// allocator, which must be the same on every call. The zero Inline is empty,
+// holds no memory and is ready for use. An Inline is a handle: a copy refers to
+// the same entries, and only one copy may be used afterwards. It is not safe for
+// concurrent use. Pointers from Ptr are valid until the next insertion or
+// deletion.
+type Inline[K, V any, O Order[K]] struct {
+	t tree[K, V]
+}
+
+func (*Inline[K, V, O]) cmp() compare[K] {
+	var o O
+	return o.Compare
+}
+
+// Len returns the number of entries.
+func (t *Inline[K, V, O]) Len() int { return t.t.n }
+
+// Ptr returns a pointer to the value for key, or reports false if key is absent.
+func (t *Inline[K, V, O]) Ptr(key K) (*V, bool) { return t.t.ptr(key, t.cmp()) }
+
+// Get returns the value for key, or reports false if key is absent.
+func (t *Inline[K, V, O]) Get(key K) (V, bool) { return t.t.get(key, t.cmp()) }
+
+// Set stores value under key.
+func (t *Inline[K, V, O]) Set(a memory.Allocator, key K, value V) error {
+	return t.t.set(a, key, value, t.cmp())
+}
+
+// Delete removes key and reports whether it was present.
+func (t *Inline[K, V, O]) Delete(key K) bool { return t.t.delete(key, t.cmp()) }
+
+// Min returns the smallest key and its value, or reports false if t is empty.
+func (t *Inline[K, V, O]) Min() (K, V, bool) { return t.t.min() }
+
+// Max returns the largest key and its value, or reports false if t is empty.
+func (t *Inline[K, V, O]) Max() (K, V, bool) { return t.t.max() }
+
+// All yields every entry in ascending key order. Updating a value during the
+// loop is allowed; adding or deleting keys panics.
+func (t *Inline[K, V, O]) All() iter.Seq2[K, V] { return t.t.all() }
+
+// From yields the entries with keys at or above from, in ascending key order,
+// seeking directly to the first, under the same rules as All.
+func (t *Inline[K, V, O]) From(from K) iter.Seq2[K, V] { return t.t.from(from, t.cmp()) }
+
+// Range yields the entries with keys in [from, to), in ascending key order,
+// under the same rules as All.
+func (t *Inline[K, V, O]) Range(from, to K) iter.Seq2[K, V] {
+	return t.t.between(from, to, t.cmp())
+}
+
+// Backward yields every entry in descending key order, under the same rules as
+// All.
+func (t *Inline[K, V, O]) Backward() iter.Seq2[K, V] { return t.t.backward() }
+
+// Keys yields every key in ascending order, under the same rules as All.
+func (t *Inline[K, V, O]) Keys() iter.Seq[K] { return seq.Keys(t.All()) }
+
+// Values yields every value in ascending key order, under the same rules as
+// All.
+func (t *Inline[K, V, O]) Values() iter.Seq[V] { return seq.Values(t.All()) }
+
+// Free releases every entry, leaving t empty and ready for reuse.
+func (t *Inline[K, V, O]) Free(a memory.Allocator) error { return t.t.free(a) }
+
+func (t *tree[K, V]) search(x *node[K, V], key K, cmp compare[K]) (int, bool) {
 	lo, hi := 0, x.n
 	for lo < hi {
 		mid := int(uint(lo+hi) >> 1)
-		switch c := t.cmp(x.keys[mid], key); {
+		switch c := cmp(x.keys[mid], key); {
 		case c < 0:
 			lo = mid + 1
 		case c > 0:
@@ -82,14 +226,13 @@ func child[K, V any](x *node[K, V], i int) *node[K, V] { return x.kids.Value().c
 
 func leaf[K, V any](x *node[K, V]) bool { return x.kids.IsNil() }
 
-// Ptr returns a pointer to the value for key, or reports false if key is absent.
-func (t *Tree[K, V]) Ptr(key K) (*V, bool) {
+func (t *tree[K, V]) ptr(key K, cmp compare[K]) (*V, bool) {
 	if t.root.IsNil() {
 		return nil, false
 	}
 	x := t.root.Value()
 	for {
-		i, found := t.search(x, key)
+		i, found := t.search(x, key, cmp)
 		if found {
 			return &x.vals[i], true
 		}
@@ -100,32 +243,37 @@ func (t *Tree[K, V]) Ptr(key K) (*V, bool) {
 	}
 }
 
-// Get returns the value for key, or reports false if key is absent.
-func (t *Tree[K, V]) Get(key K) (V, bool) {
-	if p, ok := t.Ptr(key); ok {
+func (t *tree[K, V]) get(key K, cmp compare[K]) (V, bool) {
+	if p, ok := t.ptr(key, cmp); ok {
 		return *p, true
 	}
 	var zero V
 	return zero, false
 }
 
-// Set stores value under key.
-func (t *Tree[K, V]) Set(key K, value V) error {
+func (t *tree[K, V]) set(a memory.Allocator, key K, value V, cmp compare[K]) error {
+	if !t.made {
+		made, err := makeTree[K, V]()
+		if err != nil {
+			return err
+		}
+		*t = made
+	}
 	if t.root.IsNil() {
-		root, err := t.nodes.Get()
+		root, err := t.nodes.Get(a)
 		if err != nil {
 			return err
 		}
 		t.root = root
 	}
 	if t.root.Value().n == maxKeys {
-		if err := t.growRoot(); err != nil {
+		if err := t.growRoot(a); err != nil {
 			return err
 		}
 	}
 	x := t.root.Value()
 	for {
-		i, found := t.search(x, key)
+		i, found := t.search(x, key, cmp)
 		if found {
 			x.vals[i] = value
 			return nil
@@ -137,10 +285,10 @@ func (t *Tree[K, V]) Set(key K, value V) error {
 			return nil
 		}
 		if child(x, i).n == maxKeys {
-			if err := t.split(x, i); err != nil {
+			if err := t.split(a, x, i); err != nil {
 				return err
 			}
-			switch c := t.cmp(key, x.keys[i]); {
+			switch c := cmp(key, x.keys[i]); {
 			case c == 0:
 				x.vals[i] = value
 				return nil
@@ -159,19 +307,19 @@ func insertAt[K, V any](x *node[K, V], i int, key K, value V) {
 	x.n++
 }
 
-func (t *Tree[K, V]) growRoot() error {
-	top, err := t.nodes.Get()
+func (t *tree[K, V]) growRoot(a memory.Allocator) error {
+	top, err := t.nodes.Get(a)
 	if err != nil {
 		return err
 	}
-	kids, err := t.kids.Get()
+	kids, err := t.kids.Get(a)
 	if err != nil {
 		t.nodes.Put(top)
 		return err
 	}
 	kids.Value().c[0] = t.root
 	top.Value().kids = kids
-	if err := t.split(top.Value(), 0); err != nil {
+	if err := t.split(a, top.Value(), 0); err != nil {
 		t.kids.Put(kids)
 		t.nodes.Put(top)
 		return err
@@ -180,15 +328,15 @@ func (t *Tree[K, V]) growRoot() error {
 	return nil
 }
 
-func (t *Tree[K, V]) split(x *node[K, V], i int) error {
+func (t *tree[K, V]) split(a memory.Allocator, x *node[K, V], i int) error {
 	left := child(x, i)
-	rightItem, err := t.nodes.Get()
+	rightItem, err := t.nodes.Get(a)
 	if err != nil {
 		return err
 	}
 	right := rightItem.Value()
 	if !leaf(left) {
-		kids, err := t.kids.Get()
+		kids, err := t.kids.Get(a)
 		if err != nil {
 			t.nodes.Put(rightItem)
 			return err
@@ -222,12 +370,11 @@ func removeAt[K, V any](x *node[K, V], i int) {
 	x.keys[x.n], x.vals[x.n] = zeroK, zeroV
 }
 
-// Delete removes key and reports whether it was present.
-func (t *Tree[K, V]) Delete(key K) bool {
+func (t *tree[K, V]) delete(key K, cmp compare[K]) bool {
 	if t.root.IsNil() {
 		return false
 	}
-	removed := t.remove(t.root.Value(), key)
+	removed := t.remove(t.root.Value(), key, cmp)
 	root := t.root.Value()
 	if root.n == 0 && !leaf(root) {
 		next := root.kids.Value().c[0]
@@ -242,9 +389,9 @@ func (t *Tree[K, V]) Delete(key K) bool {
 	return removed
 }
 
-func (t *Tree[K, V]) remove(x *node[K, V], key K) bool {
+func (t *tree[K, V]) remove(x *node[K, V], key K, cmp compare[K]) bool {
 	for {
-		i, found := t.search(x, key)
+		i, found := t.search(x, key, cmp)
 		if leaf(x) {
 			if found {
 				removeAt(x, i)
@@ -281,7 +428,7 @@ func (t *Tree[K, V]) remove(x *node[K, V], key K) bool {
 	}
 }
 
-func (t *Tree[K, V]) fill(x *node[K, V], i int) int {
+func (t *tree[K, V]) fill(x *node[K, V], i int) int {
 	switch {
 	case i > 0 && child(x, i-1).n > minKeys:
 		rotateRight(x, i-1)
@@ -324,7 +471,7 @@ func rotateLeft[K, V any](x *node[K, V], i int) {
 	removeAt(right, 0)
 }
 
-func (t *Tree[K, V]) merge(x *node[K, V], i int) {
+func (t *tree[K, V]) merge(x *node[K, V], i int) {
 	left, right := child(x, i), child(x, i+1)
 	rightItem := x.kids.Value().c[i+1]
 	left.keys[left.n], left.vals[left.n] = x.keys[i], x.vals[i]
@@ -342,8 +489,7 @@ func (t *Tree[K, V]) merge(x *node[K, V], i int) {
 	t.nodes.Put(rightItem)
 }
 
-// Min returns the smallest key and its value, or reports false if t is empty.
-func (t *Tree[K, V]) Min() (K, V, bool) {
+func (t *tree[K, V]) min() (K, V, bool) {
 	var (
 		zeroK K
 		zeroV V
@@ -358,8 +504,7 @@ func (t *Tree[K, V]) Min() (K, V, bool) {
 	return x.keys[0], x.vals[0], true
 }
 
-// Max returns the largest key and its value, or reports false if t is empty.
-func (t *Tree[K, V]) Max() (K, V, bool) {
+func (t *tree[K, V]) max() (K, V, bool) {
 	var (
 		zeroK K
 		zeroV V
@@ -374,37 +519,29 @@ func (t *Tree[K, V]) Max() (K, V, bool) {
 	return x.keys[x.n-1], x.vals[x.n-1], true
 }
 
-// All yields every entry in ascending key order. Updating a value during the
-// loop is allowed; adding or deleting keys panics.
-func (t *Tree[K, V]) All() iter.Seq2[K, V] {
+func (t *tree[K, V]) all() iter.Seq2[K, V] {
 	return func(yield func(K, V) bool) {
-		t.start(yield, nil)
+		t.start(yield, nil, nil)
 	}
 }
 
-// From yields the entries with keys at or above from, in ascending key order,
-// seeking directly to the first. Updating a value during the loop is allowed;
-// adding or deleting keys panics.
-func (t *Tree[K, V]) From(from K) iter.Seq2[K, V] {
+func (t *tree[K, V]) from(from K, cmp compare[K]) iter.Seq2[K, V] {
 	return func(yield func(K, V) bool) {
-		t.start(yield, &from)
+		t.start(yield, &from, cmp)
 	}
 }
 
-// Range yields the entries with keys in [from, to), in ascending key order, under the
-// same rules as From.
-func (t *Tree[K, V]) Range(from, to K) iter.Seq2[K, V] {
+func (t *tree[K, V]) between(from, to K, cmp compare[K]) iter.Seq2[K, V] {
 	return func(yield func(K, V) bool) {
-		for k, v := range t.From(from) {
-			if t.cmp(k, to) >= 0 || !yield(k, v) {
+		for k, v := range t.from(from, cmp) {
+			if cmp(k, to) >= 0 || !yield(k, v) {
 				return
 			}
 		}
 	}
 }
 
-// Backward yields every entry in descending key order, under the same rules as All.
-func (t *Tree[K, V]) Backward() iter.Seq2[K, V] {
+func (t *tree[K, V]) backward() iter.Seq2[K, V] {
 	return func(yield func(K, V) bool) {
 		if t.n != 0 {
 			t.walkBack(t.root.Value(), t.watched(yield))
@@ -412,13 +549,7 @@ func (t *Tree[K, V]) Backward() iter.Seq2[K, V] {
 	}
 }
 
-// Keys yields every key in ascending order, under the same rules as All.
-func (t *Tree[K, V]) Keys() iter.Seq[K] { return seq.Keys(t.All()) }
-
-// Values yields every value in ascending key order, under the same rules as All.
-func (t *Tree[K, V]) Values() iter.Seq[V] { return seq.Values(t.All()) }
-
-func (t *Tree[K, V]) watched(yield func(K, V) bool) func(K, V) bool {
+func (t *tree[K, V]) watched(yield func(K, V) bool) func(K, V) bool {
 	mods := t.mods
 	return func(k K, v V) bool {
 		if !yield(k, v) {
@@ -431,13 +562,13 @@ func (t *Tree[K, V]) watched(yield func(K, V) bool) func(K, V) bool {
 	}
 }
 
-func (t *Tree[K, V]) start(yield func(K, V) bool, from *K) {
+func (t *tree[K, V]) start(yield func(K, V) bool, from *K, cmp compare[K]) {
 	if t.n != 0 {
-		t.walk(t.root.Value(), t.watched(yield), from)
+		t.walk(t.root.Value(), t.watched(yield), from, cmp)
 	}
 }
 
-func (t *Tree[K, V]) walkBack(x *node[K, V], yield func(K, V) bool) bool {
+func (t *tree[K, V]) walkBack(x *node[K, V], yield func(K, V) bool) bool {
 	isLeaf := leaf(x)
 	for i := x.n; ; i-- {
 		if !isLeaf && !t.walkBack(child(x, i), yield) {
@@ -452,33 +583,32 @@ func (t *Tree[K, V]) walkBack(x *node[K, V], yield func(K, V) bool) bool {
 	}
 }
 
-func (t *Tree[K, V]) walk(x *node[K, V], yield func(K, V) bool, from *K) bool {
+func (t *tree[K, V]) walk(x *node[K, V], yield func(K, V) bool, from *K, cmp compare[K]) bool {
 	isLeaf := leaf(x)
 	i := 0
 	descend := !isLeaf
 	if from != nil {
-		at, found := t.search(x, *from)
+		at, found := t.search(x, *from, cmp)
 		i, descend = at, !isLeaf && !found
 	}
-	if descend && !t.walk(child(x, i), yield, from) {
+	if descend && !t.walk(child(x, i), yield, from, cmp) {
 		return false
 	}
 	for ; i < x.n; i++ {
 		if !yield(x.keys[i], x.vals[i]) {
 			return false
 		}
-		if !isLeaf && !t.walk(child(x, i+1), yield, nil) {
+		if !isLeaf && !t.walk(child(x, i+1), yield, nil, cmp) {
 			return false
 		}
 	}
 	return true
 }
 
-// Free releases every entry. t must not be used afterwards.
-func (t *Tree[K, V]) Free() error {
+func (t *tree[K, V]) free(a memory.Allocator) error {
 	t.root, t.n = pool.Item[node[K, V]]{}, 0
 	t.mods++
-	return errors.Join(t.nodes.Free(), t.kids.Free())
+	return errors.Join(t.nodes.Free(a), t.kids.Free(a))
 }
 
 // Const is the read-only side of an ordered map, which Tree and Frozen satisfy.
