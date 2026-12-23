@@ -239,6 +239,10 @@ by the given comparison into a keys and a values section, searched by bisection.
 `btree.OpenFrozen` takes the same comparison. It supports `Get`, `Min`, `Max` and
 the ordered iterators of `Tree`, and keys need only be plain data.
 
+`intern.Freeze` turns a `Table` into an `intern.Frozen` that keeps every
+`Symbol` the table assigned, so Symbols stored in files or sent to other
+processes resolve through `OpenFrozen` without loading the strings.
+
 ## Containers inside off-heap values
 
 A `vector.Vector` or `hashmap.Map` holds its allocator and Go slices or closures,
@@ -491,7 +495,7 @@ parent's add up to the true total, so pass both to `SyncMemoryLimit`.
 | `vector` | Growable slice: `Push`, `Pop`, `At`, `Ptr`, `Set`, `RemoveAt`, `DeleteFunc`, `Truncate`, `Reserve`, `Clip`, `All`, `Values`, `Const`, `From`, and `Append` for bulk copies; `NewStable` never moves; `Inline` to store inside off-heap values |
 | `hashmap` | Swiss table: `Map` for comparable keys with an optional `Hasher` such as `Int`, `Strings` for text keys looked up without allocating, `Inline` and `InlineStrings` to store inside off-heap values; `Contains`, `Keys`, `Values`, `Clear`, `Clip`, a capacity hint, `Map.GetOrSet` and `Map.Upsert` that hash once, and `Map.GetMany` for batched lookups that overlap their cache misses; `Freeze` and `FreezeStrings` for immutable maps in an `Image` |
 | `btree` | Ordered map with `Min`, `Max`, `All`, `Keys`, `Values`, `From`, `Range` and `Backward`; `Freeze` for an immutable one in an `Image` |
-| `intern` | One copy of each distinct string, named by a 4-byte `Symbol` |
+| `intern` | One copy of each distinct string, named by a 4-byte `Symbol`; `Freeze` for an immutable table in an `Image` |
 | `bufpool` | Recycled byte buffers of power-of-two sizes, aligned for direct I/O |
 | `ring` | Bounded lock-free queue from one goroutine to one other |
 | `linkedlist` | Doubly linked list in one pooled node vector linked by index; freed nodes are reused, `Clip` compacts |

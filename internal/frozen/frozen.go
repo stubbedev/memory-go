@@ -74,9 +74,7 @@ type Index struct {
 	offsets memory.ConstView[uint32]
 }
 
-// NewIndex returns the Index stored in meta and offsets, which must hold one
-// Meta and one more offset than there are keys.
-func NewIndex(meta memory.ConstView[Meta], offsets memory.ConstView[uint32]) (Index, error) {
+func newIndex(meta memory.ConstView[Meta], offsets memory.ConstView[uint32]) (Index, error) {
 	if meta.Len() != 1 || offsets.Len() == 0 {
 		return Index{}, fmt.Errorf("frozen: %d metadata entries and %d offsets: %w", meta.Len(), offsets.Len(), memory.ErrImageMismatch)
 	}
@@ -97,6 +95,41 @@ func (ix Index) Bucket(key []byte) (from, to int) {
 	}
 	b := bucketOf(Hash(ix.seed, key), n)
 	return int(ix.offsets.At(b)), int(ix.offsets.At(b + 1))
+}
+
+// MakeIndex adds the two sections of an Index over n keys to b, key(i) giving
+// the bytes of key i, and returns which key goes to each position, in memory from
+// a that the caller frees. See Plan.
+func MakeIndex(a memory.Allocator, b *memory.ImageBuilder, n int, key func(int) []byte) (memory.Slice[uint32], error) {
+	meta, err := memory.MakeSection[Meta](b, 1)
+	if err != nil {
+		return memory.Slice[uint32]{}, err
+	}
+	offsets, err := memory.MakeSection[uint32](b, n+1)
+	if err != nil {
+		return memory.Slice[uint32]{}, err
+	}
+	order, err := memory.MakeSliceUninit[uint32](a, n)
+	if err != nil {
+		return memory.Slice[uint32]{}, err
+	}
+	if err := Plan(a, n, key, meta, offsets, order.Elems()); err != nil {
+		return memory.Slice[uint32]{}, errors.Join(err, memory.FreeSlice(a, order))
+	}
+	return order, nil
+}
+
+// OpenIndex returns the Index MakeIndex stored as the first two sections of img.
+func OpenIndex(img *memory.Image) (Index, error) {
+	meta, err := memory.Section[Meta](img, 0)
+	if err != nil {
+		return Index{}, err
+	}
+	offsets, err := memory.Section[uint32](img, 1)
+	if err != nil {
+		return Index{}, err
+	}
+	return newIndex(meta, offsets)
 }
 
 // Plan places n keys, key(i) giving the bytes of key i, into the buckets of an

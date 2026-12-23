@@ -73,7 +73,7 @@ func freezeEntries[K comparable, V any](a memory.Allocator, keys *vector.Inline[
 
 func buildFrozen[K comparable, V any](a memory.Allocator, b *memory.ImageBuilder, keys []K, values []V) error {
 	n := len(keys)
-	order, err := plan(a, b, n, func(i int) []byte { return keyBytes(&keys[i]) })
+	order, err := frozen.MakeIndex(a, b, n, func(i int) []byte { return keyBytes(&keys[i]) })
 	if err != nil {
 		return err
 	}
@@ -97,37 +97,6 @@ func placeFrozen[K comparable, V any](b *memory.ImageBuilder, keys []K, values [
 	return nil
 }
 
-func plan(a memory.Allocator, b *memory.ImageBuilder, n int, key func(int) []byte) (memory.Slice[uint32], error) {
-	meta, err := memory.MakeSection[frozen.Meta](b, 1)
-	if err != nil {
-		return memory.Slice[uint32]{}, err
-	}
-	offsets, err := memory.MakeSection[uint32](b, n+1)
-	if err != nil {
-		return memory.Slice[uint32]{}, err
-	}
-	order, err := memory.MakeSliceUninit[uint32](a, n)
-	if err != nil {
-		return memory.Slice[uint32]{}, err
-	}
-	if err := frozen.Plan(a, n, key, meta, offsets, order.Elems()); err != nil {
-		return memory.Slice[uint32]{}, errors.Join(err, memory.FreeSlice(a, order))
-	}
-	return order, nil
-}
-
-func indexOf(img *memory.Image) (frozen.Index, error) {
-	meta, err := memory.Section[frozen.Meta](img, 0)
-	if err != nil {
-		return frozen.Index{}, err
-	}
-	offsets, err := memory.Section[uint32](img, 1)
-	if err != nil {
-		return frozen.Index{}, err
-	}
-	return frozen.NewIndex(meta, offsets)
-}
-
 // OpenFrozen maps the file WriteFile wrote at path read-only. A file of
 // another kind or for other key or value types returns memory.ErrImageMismatch.
 func OpenFrozen[K comparable, V any](path string) (*Frozen[K, V], error) {
@@ -142,7 +111,7 @@ func OpenFrozen[K comparable, V any](path string) (*Frozen[K, V], error) {
 }
 
 func openFrozen[K comparable, V any](img *memory.Image) (*Frozen[K, V], error) {
-	index, err := indexOf(img)
+	index, err := frozen.OpenIndex(img)
 	if err != nil {
 		return nil, errors.Join(err, img.Close())
 	}
@@ -243,7 +212,7 @@ func freezeStringEntries[V any](a memory.Allocator, keys *frozen.Strings, values
 
 func buildFrozenStrings[V any](a memory.Allocator, b *memory.ImageBuilder, keys *frozen.Strings, values []V) error {
 	n := keys.Len()
-	order, err := plan(a, b, n, keys.Bytes)
+	order, err := frozen.MakeIndex(a, b, n, keys.Bytes)
 	if err != nil {
 		return err
 	}
@@ -277,7 +246,7 @@ func OpenFrozenStrings[V any](path string) (*FrozenStrings[V], error) {
 }
 
 func openFrozenStrings[V any](img *memory.Image) (*FrozenStrings[V], error) {
-	index, err := indexOf(img)
+	index, err := frozen.OpenIndex(img)
 	if err != nil {
 		return nil, errors.Join(err, img.Close())
 	}
