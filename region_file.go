@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -101,26 +102,35 @@ func (h *regionHeader) match(name string, t reflect.Type, want *regionHeader) er
 	return nil
 }
 
-func readRegionHeader(f *os.File, t reflect.Type) (regionHeader, int64, error) {
-	want := headerFor(t)
+func regionFileSize(f *os.File) (int64, error) {
 	info, err := f.Stat()
 	if err != nil {
-		return want, 0, fmt.Errorf("memory: stat region file: %w", err)
+		return 0, fmt.Errorf("memory: stat region file: %w", err)
 	}
-	if info.Size() == 0 {
-		if _, err := f.WriteAt(want.bytes(), 0); err != nil {
-			return want, 0, fmt.Errorf("memory: write region header: %w", err)
-		}
-		return want, int64(regionHeaderSize), nil
-	}
+	return info.Size(), nil
+}
+
+func readRegionHeader(f *os.File, t reflect.Type, size int64) (regionHeader, error) {
 	var got regionHeader
-	if _, err := f.ReadAt(got.bytes(), 0); err != nil {
-		if errors.Is(err, io.EOF) {
-			return got, 0, fmt.Errorf("memory: %s: %d bytes is shorter than a region header: %w", f.Name(), info.Size(), ErrNotRegionFile)
-		}
-		return got, 0, fmt.Errorf("memory: read region header: %w", err)
+	if size < int64(regionHeaderSize) {
+		return got, fmt.Errorf("memory: %s: %d bytes is shorter than a region header: %w", f.Name(), size, ErrNotRegionFile)
 	}
-	return got, info.Size(), got.match(f.Name(), t, &want)
+	if _, err := f.ReadAt(got.bytes(), 0); err != nil {
+		return got, fmt.Errorf("memory: read region header: %w", err)
+	}
+	want := headerFor(t)
+	return got, got.match(f.Name(), t, &want)
+}
+
+func regionLength(name string, h *regionHeader, size int64) (int, error) {
+	n := h.length
+	if n > min(maxRegionLen, math.MaxInt) {
+		return 0, fmt.Errorf("memory: %s: length %d exceeds a region's %d: %w", name, n, uint64(maxRegionLen), ErrNotRegionFile)
+	}
+	if data := uint64(size - int64(regionHeaderSize)); n > data/max(h.elemSize, 1) {
+		return 0, fmt.Errorf("memory: %s: %d bytes of data is shorter than its %d elements: %w", name, data, n, ErrNotRegionFile)
+	}
+	return int(n), nil
 }
 
 // OpenRegion opens the region file at path, creating it if it does not exist,
@@ -153,18 +163,30 @@ func NewRegionFile[T any](f *os.File, maxLen int) (*Region[T], error) {
 	if err != nil {
 		return nil, err
 	}
-	h, fileSize, err := readRegionHeader(f, reflect.TypeFor[T]())
+	fileSize, err := regionFileSize(f)
 	if err != nil {
 		return nil, err
 	}
-	if h.length > uint64(maxLen) {
-		return nil, fmt.Errorf("memory: %s: holds %d elements, more than %d: %w", f.Name(), h.length, maxLen, ErrRegionFull)
+	t := reflect.TypeFor[T]()
+	if fileSize == 0 {
+		h := headerFor(t)
+		if _, err := f.WriteAt(h.bytes(), 0); err != nil {
+			return nil, fmt.Errorf("memory: write region header: %w", err)
+		}
+		fileSize = int64(regionHeaderSize)
 	}
-	n := int(h.length)
+	h, err := readRegionHeader(f, t, fileSize)
+	if err != nil {
+		return nil, err
+	}
+	n, err := regionLength(f.Name(), &h, fileSize)
+	if err != nil {
+		return nil, err
+	}
+	if n > maxLen {
+		return nil, fmt.Errorf("memory: %s: holds %d elements, more than %d: %w", f.Name(), n, maxLen, ErrRegionFull)
+	}
 	data := fileSize - int64(regionHeaderSize)
-	if data < int64(n)*int64(h.elemSize) {
-		return nil, fmt.Errorf("memory: %s: %d bytes of data is shorter than its %d elements: %w", f.Name(), data, n, ErrNotRegionFile)
-	}
 	base, section, err := mapRegionFile(f, regionHeaderSize+reserved)
 	if err != nil {
 		return nil, fmt.Errorf("memory: map %d bytes of %s: %w", regionHeaderSize+reserved, f.Name(), err)

@@ -289,6 +289,13 @@ the elements and length to stable storage (`msync` and `fsync`, or
 region with a memfd; hand `r.File()` to a child in `exec.Cmd.ExtraFiles` and open
 it there with `NewRegionFile`.
 
+`OpenConstRegion[T](path)` and `NewConstRegionFile[T](f)` map a region file
+read-only, from a file opened read-only, so any number of readers share the
+page cache. A `ConstRegion` has no `Grow`, `Truncate` or element pointers:
+`At`, `Ref` and `Elems` hand out copies and read-only handles, and the mapping
+itself is read-only. It sees the elements the file held when it was opened, and
+reading an element that a writer truncated away since faults.
+
 What is guaranteed:
 
 - Writes reach the file's page cache at once: other processes mapping it see

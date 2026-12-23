@@ -277,3 +277,138 @@ func TestFreezeSliceShared(t *testing.T) {
 		}
 	}
 }
+
+func TestConstRegionReadsWhatRegionWrote(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "tree")
+	w := openRegion[regionNode](t, path, 1<<16)
+	var last memory.Index[regionNode]
+	for i := range 1000 {
+		idx, err := w.Grow(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		*w.Ptr(idx) = regionNode{Key: uint64(i), Left: last}
+		last = idx
+	}
+
+	r, err := memory.OpenConstRegion[regionNode](path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	if r.Len() != 1000 {
+		t.Fatalf("Len = %d, want 1000", r.Len())
+	}
+	count := 0
+	for i := last; !i.IsNil(); i = r.At(i).Left {
+		if got, want := r.Ref(i).Load().Key, uint64(999-count); got != want {
+			t.Fatalf("key = %d, want %d", got, want)
+		}
+		count++
+	}
+	if count != 1000 {
+		t.Fatalf("walked %d nodes, want 1000", count)
+	}
+	if r.IndexAt(999) != last || r.Elems().At(999).Key != 999 {
+		t.Errorf("IndexAt(999) = %d, last = %d", r.IndexAt(999), last)
+	}
+
+	w.Ptr(last).Key = 42
+	if got := r.At(last).Key; got != 42 {
+		t.Errorf("reader saw key %d after the writer changed it, want 42", got)
+	}
+	closeRegion(t, w)
+	if got := r.At(last).Key; got != 42 {
+		t.Errorf("key = %d after the writer closed, want 42", got)
+	}
+	if r.File() == nil {
+		t.Error("File = nil")
+	}
+	mustPanic(t, "region index out of range [1000] with length 1000", func() { r.IndexAt(1000) })
+	mustPanic(t, "region index 0 invalid with length 1000", func() { r.At(0) })
+}
+
+func TestConstRegionOpensEmptyRegion(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "empty")
+	closeRegion(t, openRegion[regionNode](t, path, 16))
+	r, err := memory.OpenConstRegion[regionNode](path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	if r.Len() != 0 || r.Elems().Len() != 0 {
+		t.Errorf("Len = %d, Elems().Len = %d, want 0", r.Len(), r.Elems().Len())
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Errorf("second Close = %v", err)
+	}
+}
+
+func TestConstRegionRejects(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	junk := filepath.Join(dir, "junk")
+	if err := os.WriteFile(junk, []byte(strings.Repeat("x", 100)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ints := filepath.Join(dir, "ints")
+	closeRegion(t, openRegion[uint32](t, ints, 16))
+
+	tests := []struct {
+		name string
+		path string
+		want error
+	}{
+		{name: "empty", path: empty, want: memory.ErrNotRegionFile},
+		{name: "junk", path: junk, want: memory.ErrNotRegionFile},
+		{name: "other type", path: ints, want: memory.ErrRegionMismatch},
+		{name: "missing", path: filepath.Join(dir, "missing"), want: os.ErrNotExist},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			r, err := memory.OpenConstRegion[regionNode](tc.path)
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if r != nil {
+				t.Errorf("r = %v on error", r)
+			}
+		})
+	}
+}
+
+func TestConstRegionLengthBeyondData(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "short")
+	w := openRegion[uint64](t, path, 1<<20)
+	if _, err := w.Grow(4); err != nil {
+		t.Fatal(err)
+	}
+	closeRegion(t, w)
+	if err := os.Truncate(path, 64+8); err != nil {
+		t.Fatal(err)
+	}
+	_, err := memory.OpenConstRegion[uint64](path)
+	if !errors.Is(err, memory.ErrNotRegionFile) {
+		t.Fatalf("err = %v, want ErrNotRegionFile", err)
+	}
+}

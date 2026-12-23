@@ -15,7 +15,8 @@
 // Local serves a single goroutine, Shared several without contending, and Arena
 // frees whole groups of allocations at once. Region grows in place without moving,
 // and OpenRegion backs one with a file so that it persists and can be shared
-// between processes. Region.Freeze and FreezeSlice make memory read-only, so that
+// between processes; OpenConstRegion maps one read-only. Region.Freeze and
+// FreezeSlice make memory read-only, so that
 // a stray write faults.
 // Guarded is for tests: it gives every allocation pages of its own followed by a
 // guard page and never reuses freed addresses, so use after free and overruns
