@@ -92,3 +92,34 @@ func TestFrozenEmptyAndMismatch(t *testing.T) {
 		t.Errorf("opened as another kind: err = %v, want ErrImageMismatch", err)
 	}
 }
+
+func BenchmarkFrozenLookup(b *testing.B) {
+	const size = 1 << 22
+	a := memtest.Local(b)
+	tab, err := intern.New(a)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer tab.Free()
+	for i := range size {
+		if _, err := tab.Intern("word-" + strconv.Itoa(i)); err != nil {
+			b.Fatal(err)
+		}
+	}
+	f, err := intern.Freeze(a, tab)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer f.Close()
+	words := make([]string, 1<<20)
+	for i := range words {
+		words[i] = "word-" + strconv.Itoa(i*0x2545f491%size)
+	}
+	i := 0
+	for b.Loop() {
+		if _, ok := f.Lookup(words[i&(len(words)-1)]); !ok {
+			b.Fatal("missing word")
+		}
+		i++
+	}
+}

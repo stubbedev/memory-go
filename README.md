@@ -209,8 +209,9 @@ and `Inline.Const` return a `memory.ConstView`.
 A lookup table built once and read many times, such as a dictionary, a routing
 table or an index shipped with a binary, does not need to be a mutable hash table
 rebuilt at every start. `hashmap.Freeze` and `hashmap.FreezeStrings` build an
-immutable map into a `memory.Image`: a hash index of 4 bytes per entry, the keys
-and the values, each one contiguous section. `WriteFile` saves it atomically, and
+immutable map into a `memory.Image`: a hash index of 4 bytes per entry and the
+entries, each key stored next to its value, so a lookup reads two places in the
+file. `WriteFile` saves it atomically, and
 `OpenFrozen` and `OpenFrozenStrings` map the file read-only, so it loads in the
 time it takes to map a file, costs the Go heap nothing, and is shared through the
 page cache by every process that maps it.
@@ -230,9 +231,9 @@ and arrays and structs of them without padding. Floats and padded structs return
 `ErrKeyLayout`; a key given twice `ErrDuplicateKey`. Values must be plain data. A
 bucket holds at most 32 keys, and the layout depends only on the entries, so the
 same entries always write the same file. A file is tied to the byte order and to
-the layout of its key and value types, which `OpenFrozen` checks. A lookup in a
-table of 2¹⁶ `uint64` keys takes about 19 ns here, since it reads the offsets,
-keys and values sections.
+the layout of its key and value types, which `OpenFrozen` checks. A lookup of
+a `uint64` key takes about 24 ns here in a table of 2¹⁶ entries, which stays in
+cache, and about 80 ns in one of 2²² entries, where both reads miss it.
 
 `btree.Freeze` does the same for an ordered map: the entries, in any order, sorted
 by the given comparison into a keys and a values section, searched by bisection.
@@ -241,7 +242,10 @@ the ordered iterators of `Tree`, and keys need only be plain data.
 
 `intern.Freeze` turns a `Table` into an `intern.Frozen` that keeps every
 `Symbol` the table assigned, so Symbols stored in files or sent to other
-processes resolve through `OpenFrozen` without loading the strings.
+processes resolve through `OpenFrozen` without loading the strings. Its slots
+keep each Symbol next to the place of its text, so a lookup reads the index, one
+slot and the text: about 380 ns in a table of 2²² strings where all three miss
+the cache.
 
 `intern.Open(a, path, maxBytes)` is a `Table` that keeps interning but persists:
 each new string is appended to a file-backed region as it is interned, `Text`

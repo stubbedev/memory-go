@@ -26,18 +26,22 @@ var (
 )
 
 // Frozen is an immutable map built once by Freeze and stored in a
-// memory.Image: a hash index, the keys and the values, each one contiguous
-// section. WriteFile saves it, and OpenFrozen maps it back read-only without
+// memory.Image: a hash index and the entries, each key next to its value, so a
+// lookup reads the index and then one entry. WriteFile saves it, and OpenFrozen maps it back read-only without
 // rebuilding, so a large lookup table loads in the time it takes to map a file
 // and is shared by every process that maps it. Its hash is the same in every
 // process, so keys must be compared by their bytes: integers, booleans, and
 // arrays and structs of them without padding. Values must be plain data.
 // Reading it from several goroutines at once is safe.
 type Frozen[K comparable, V any] struct {
-	image  *memory.Image
-	index  frozen.Index
-	keys   memory.ConstView[K]
-	values memory.ConstView[V]
+	image   *memory.Image
+	index   frozen.Index
+	entries memory.ConstView[frozenEntry[K, V]]
+}
+
+type frozenEntry[K, V any] struct {
+	Key   K
+	Value V
 }
 
 func keyBytes[K any](key *K) []byte {
@@ -82,17 +86,12 @@ func buildFrozen[K comparable, V any](a memory.Allocator, b *memory.ImageBuilder
 }
 
 func placeFrozen[K comparable, V any](b *memory.ImageBuilder, keys []K, values []V, order []uint32) error {
-	n := len(keys)
-	outKeys, err := memory.MakeSection[K](b, n)
-	if err != nil {
-		return err
-	}
-	outValues, err := memory.MakeSection[V](b, n)
+	entries, err := memory.MakeSection[frozenEntry[K, V]](b, len(keys))
 	if err != nil {
 		return err
 	}
 	for at, i := range order {
-		outKeys[at], outValues[at] = keys[i], values[i]
+		entries[at] = frozenEntry[K, V]{Key: keys[i], Value: values[i]}
 	}
 	return nil
 }
@@ -115,18 +114,14 @@ func openFrozen[K comparable, V any](img *memory.Image) (*Frozen[K, V], error) {
 	if err != nil {
 		return nil, errors.Join(err, img.Close())
 	}
-	keys, err := memory.Section[K](img, 2)
+	entries, err := memory.Section[frozenEntry[K, V]](img, 2)
 	if err != nil {
 		return nil, errors.Join(err, img.Close())
 	}
-	values, err := memory.Section[V](img, 3)
-	if err != nil {
-		return nil, errors.Join(err, img.Close())
-	}
-	if keys.Len() != index.Len() || values.Len() != index.Len() {
+	if entries.Len() != index.Len() {
 		return nil, errors.Join(memory.ErrImageMismatch, img.Close())
 	}
-	return &Frozen[K, V]{image: img, index: index, keys: keys, values: values}, nil
+	return &Frozen[K, V]{image: img, index: index, entries: entries}, nil
 }
 
 // WriteFile writes f to path atomically; see memory.Image.WriteFile.
@@ -136,35 +131,33 @@ func (f *Frozen[K, V]) WriteFile(path string) error { return f.image.WriteFile(p
 func (f *Frozen[K, V]) Close() error { return f.image.Close() }
 
 // Len returns the number of entries.
-func (f *Frozen[K, V]) Len() int { return f.keys.Len() }
+func (f *Frozen[K, V]) Len() int { return f.entries.Len() }
 
-func (f *Frozen[K, V]) find(key K) int {
+func (f *Frozen[K, V]) find(key K) (V, bool) {
 	from, to := f.index.Bucket(keyBytes(&key))
 	for i := from; i < to; i++ {
-		if f.keys.At(i) == key {
-			return i
+		if e := f.entries.At(i); e.Key == key {
+			return e.Value, true
 		}
-	}
-	return -1
-}
-
-// Get returns the value for key, or reports false if key is absent.
-func (f *Frozen[K, V]) Get(key K) (V, bool) {
-	if i := f.find(key); i >= 0 {
-		return f.values.At(i), true
 	}
 	var zero V
 	return zero, false
 }
 
+// Get returns the value for key, or reports false if key is absent.
+func (f *Frozen[K, V]) Get(key K) (V, bool) { return f.find(key) }
+
 // Contains reports whether key is present.
-func (f *Frozen[K, V]) Contains(key K) bool { return f.find(key) >= 0 }
+func (f *Frozen[K, V]) Contains(key K) bool {
+	_, ok := f.find(key)
+	return ok
+}
 
 // All yields every key and value.
 func (f *Frozen[K, V]) All() iter.Seq2[K, V] {
 	return func(yield func(K, V) bool) {
-		for i, k := range f.keys.All() {
-			if !yield(k, f.values.At(i)) {
+		for e := range f.entries.Values() {
+			if !yield(e.Key, e.Value) {
 				return
 			}
 		}
@@ -172,18 +165,25 @@ func (f *Frozen[K, V]) All() iter.Seq2[K, V] {
 }
 
 // Keys yields every key.
-func (f *Frozen[K, V]) Keys() iter.Seq[K] { return f.keys.Values() }
+func (f *Frozen[K, V]) Keys() iter.Seq[K] { return seq.Keys(f.All()) }
 
 // Values yields every value.
-func (f *Frozen[K, V]) Values() iter.Seq[V] { return f.values.Values() }
+func (f *Frozen[K, V]) Values() iter.Seq[V] { return seq.Values(f.All()) }
 
-// FrozenStrings is a Frozen keyed by text: the hash index, the keys' text and
-// the values in one memory.Image. Lookups do not allocate.
+// FrozenStrings is a Frozen keyed by text: the hash index, the entries, each
+// the place of a key's text next to its value, and the text, in one
+// memory.Image. A lookup reads the index, one entry and the key's text, and
+// does not allocate.
 type FrozenStrings[V any] struct {
-	image  *memory.Image
-	index  frozen.Index
-	keys   frozen.Text
-	values memory.ConstView[V]
+	image   *memory.Image
+	index   frozen.Index
+	entries memory.ConstView[stringEntry[V]]
+	text    frozen.Text
+}
+
+type stringEntry[V any] struct {
+	Key   frozen.Span
+	Value V
 }
 
 // FreezeStrings builds a FrozenStrings from entries in memory from a. A key
@@ -221,18 +221,13 @@ func buildFrozenStrings[V any](a memory.Allocator, b *memory.ImageBuilder, keys 
 }
 
 func placeFrozenStrings[V any](b *memory.ImageBuilder, keys *frozen.Strings, values []V, at []uint32) error {
-	n := len(at)
-	if err := frozen.MakeText(b, n, func(i int) string { return keys.At(int(at[i])) }); err != nil {
-		return err
-	}
-	outValues, err := memory.MakeSection[V](b, n)
+	entries, err := memory.MakeSection[stringEntry[V]](b, len(at))
 	if err != nil {
 		return err
 	}
-	for j, i := range at {
-		outValues[j] = values[i]
-	}
-	return nil
+	return frozen.MakeText(b, len(at), func(j int) string { return keys.At(int(at[j])) }, func(j int, s frozen.Span) {
+		entries[j] = stringEntry[V]{Key: s, Value: values[at[j]]}
+	})
 }
 
 // OpenFrozenStrings maps the file WriteFile wrote at path read-only. A file of
@@ -250,18 +245,18 @@ func openFrozenStrings[V any](img *memory.Image) (*FrozenStrings[V], error) {
 	if err != nil {
 		return nil, errors.Join(err, img.Close())
 	}
-	keys, err := frozen.NewText(img, 2)
+	entries, err := memory.Section[stringEntry[V]](img, 2)
 	if err != nil {
 		return nil, errors.Join(err, img.Close())
 	}
-	values, err := memory.Section[V](img, 4)
+	text, err := frozen.NewText(img, 3)
 	if err != nil {
 		return nil, errors.Join(err, img.Close())
 	}
-	if keys.Len() != index.Len() || values.Len() != index.Len() {
+	if entries.Len() != index.Len() {
 		return nil, errors.Join(memory.ErrImageMismatch, img.Close())
 	}
-	return &FrozenStrings[V]{image: img, index: index, keys: keys, values: values}, nil
+	return &FrozenStrings[V]{image: img, index: index, entries: entries, text: text}, nil
 }
 
 // WriteFile writes f to path atomically; see memory.Image.WriteFile.
@@ -271,26 +266,21 @@ func (f *FrozenStrings[V]) WriteFile(path string) error { return f.image.WriteFi
 func (f *FrozenStrings[V]) Close() error { return f.image.Close() }
 
 // Len returns the number of entries.
-func (f *FrozenStrings[V]) Len() int { return f.keys.Len() }
+func (f *FrozenStrings[V]) Len() int { return f.entries.Len() }
 
-func (f *FrozenStrings[V]) find(key string) int {
+func (f *FrozenStrings[V]) find(key string) (V, bool) {
 	from, to := f.index.Bucket(frozen.TextBytes(key))
 	for i := from; i < to; i++ {
-		if f.keys.At(i) == key {
-			return i
+		if e := f.entries.At(i); f.text.At(e.Key) == key {
+			return e.Value, true
 		}
-	}
-	return -1
-}
-
-// Get returns the value for key, or reports false if key is absent.
-func (f *FrozenStrings[V]) Get(key string) (V, bool) {
-	if i := f.find(key); i >= 0 {
-		return f.values.At(i), true
 	}
 	var zero V
 	return zero, false
 }
+
+// Get returns the value for key, or reports false if key is absent.
+func (f *FrozenStrings[V]) Get(key string) (V, bool) { return f.find(key) }
 
 // GetBytes is Get for a key held as bytes, without converting it to a string.
 func (f *FrozenStrings[V]) GetBytes(key []byte) (V, bool) {
@@ -298,14 +288,17 @@ func (f *FrozenStrings[V]) GetBytes(key []byte) (V, bool) {
 }
 
 // Contains reports whether key is present.
-func (f *FrozenStrings[V]) Contains(key string) bool { return f.find(key) >= 0 }
+func (f *FrozenStrings[V]) Contains(key string) bool {
+	_, ok := f.find(key)
+	return ok
+}
 
 // All yields every key and value. The keys read f's memory and are valid until
 // Close.
 func (f *FrozenStrings[V]) All() iter.Seq2[string, V] {
 	return func(yield func(string, V) bool) {
-		for i, v := range f.values.All() {
-			if !yield(f.keys.At(i), v) {
+		for e := range f.entries.Values() {
+			if !yield(f.text.At(e.Key), e.Value) {
 				return
 			}
 		}
@@ -316,4 +309,4 @@ func (f *FrozenStrings[V]) All() iter.Seq2[string, V] {
 func (f *FrozenStrings[V]) Keys() iter.Seq[string] { return seq.Keys(f.All()) }
 
 // Values yields every value.
-func (f *FrozenStrings[V]) Values() iter.Seq[V] { return f.values.Values() }
+func (f *FrozenStrings[V]) Values() iter.Seq[V] { return seq.Values(f.All()) }

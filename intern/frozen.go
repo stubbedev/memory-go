@@ -11,16 +11,24 @@ import (
 const frozenKind = "intern.Frozen"
 
 // Frozen is an immutable string table built by Freeze from a Table, keeping
-// every Symbol the Table assigned, and stored in a memory.Image: a hash index
-// and the text. WriteFile saves it, and OpenFrozen maps it back read-only
+// every Symbol the Table assigned, and stored in a memory.Image: a hash index,
+// the slots it points to, each a Symbol next to the place of its text, the
+// places in Symbol order, and the text. A lookup reads the index, one slot and
+// the text. WriteFile saves it, and OpenFrozen maps it back read-only
 // without rebuilding, so Symbols written to files or other processes can be
 // resolved without loading every string into memory. Reading it from several
 // goroutines at once is safe.
 type Frozen struct {
 	image *memory.Image
 	index frozen.Index
-	slots memory.ConstView[Symbol]
+	slots memory.ConstView[slot]
+	spans memory.ConstView[frozen.Span]
 	text  frozen.Text
+}
+
+type slot struct {
+	Symbol Symbol
+	Text   frozen.Span
 }
 
 // Freeze builds a Frozen holding t's strings under their Symbols, in memory
@@ -33,7 +41,7 @@ func Freeze(a memory.Allocator, t *Table) (*Frozen, error) {
 		if err != nil {
 			return err
 		}
-		err = errors.Join(placeSymbols(b, order.Elems()), frozen.MakeText(b, n, text))
+		err = placeSymbols(b, n, text, order.Elems())
 		return errors.Join(err, memory.FreeSlice(a, order))
 	})
 	if err != nil {
@@ -42,13 +50,20 @@ func Freeze(a memory.Allocator, t *Table) (*Frozen, error) {
 	return openFrozen(img)
 }
 
-func placeSymbols(b *memory.ImageBuilder, order []uint32) error {
-	slots, err := memory.MakeSection[Symbol](b, len(order))
+func placeSymbols(b *memory.ImageBuilder, n int, text func(int) string, order []uint32) error {
+	slots, err := memory.MakeSection[slot](b, n)
 	if err != nil {
 		return err
 	}
+	spans, err := memory.MakeSection[frozen.Span](b, n)
+	if err != nil {
+		return err
+	}
+	if err := frozen.MakeText(b, n, text, func(i int, s frozen.Span) { spans[i] = s }); err != nil {
+		return err
+	}
 	for at, i := range order {
-		slots[at] = Symbol(i + 1)
+		slots[at] = slot{Symbol: Symbol(i + 1), Text: spans[i]}
 	}
 	return nil
 }
@@ -68,18 +83,22 @@ func openFrozen(img *memory.Image) (*Frozen, error) {
 	if err != nil {
 		return nil, errors.Join(err, img.Close())
 	}
-	slots, err := memory.Section[Symbol](img, 2)
+	slots, err := memory.Section[slot](img, 2)
 	if err != nil {
 		return nil, errors.Join(err, img.Close())
 	}
-	text, err := frozen.NewText(img, 3)
+	spans, err := memory.Section[frozen.Span](img, 3)
 	if err != nil {
 		return nil, errors.Join(err, img.Close())
 	}
-	if slots.Len() != index.Len() || text.Len() != index.Len() {
-		return nil, errors.Join(fmt.Errorf("intern: %d slots and %d strings for %d keys: %w", slots.Len(), text.Len(), index.Len(), memory.ErrImageMismatch), img.Close())
+	text, err := frozen.NewText(img, 4)
+	if err != nil {
+		return nil, errors.Join(err, img.Close())
 	}
-	return &Frozen{image: img, index: index, slots: slots, text: text}, nil
+	if slots.Len() != index.Len() || spans.Len() != index.Len() {
+		return nil, errors.Join(fmt.Errorf("intern: %d slots and %d strings for %d keys: %w", slots.Len(), spans.Len(), index.Len(), memory.ErrImageMismatch), img.Close())
+	}
+	return &Frozen{image: img, index: index, slots: slots, spans: spans, text: text}, nil
 }
 
 // WriteFile writes f to path atomically; see memory.Image.WriteFile.
@@ -89,18 +108,18 @@ func (f *Frozen) WriteFile(path string) error { return f.image.WriteFile(path) }
 func (f *Frozen) Close() error { return f.image.Close() }
 
 // Len returns the number of distinct strings.
-func (f *Frozen) Len() int { return f.text.Len() }
+func (f *Frozen) Len() int { return f.spans.Len() }
 
 // Text returns the string s names, read from f's memory and valid until Close.
 // It panics if s is nil or past the end.
-func (f *Frozen) Text(s Symbol) string { return f.text.At(int(s) - 1) }
+func (f *Frozen) Text(s Symbol) string { return f.text.At(f.spans.At(int(s) - 1)) }
 
 // Lookup returns the Symbol of text, or reports false if it is absent.
 func (f *Frozen) Lookup(text string) (Symbol, bool) {
 	from, to := f.index.Bucket(frozen.TextBytes(text))
 	for i := from; i < to; i++ {
-		if s := f.slots.At(i); f.Text(s) == text {
-			return s, true
+		if s := f.slots.At(i); f.text.At(s.Text) == text {
+			return s.Symbol, true
 		}
 	}
 	return 0, false

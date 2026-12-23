@@ -285,22 +285,58 @@ func TestFrozenLookupsDoNotAllocate(t *testing.T) {
 }
 
 func BenchmarkFrozenGet(b *testing.B) {
-	a := memtest.Local(b)
-	const size = 1 << 16
-	m := make(map[uint64]uint64, size)
-	for i := range uint64(size) {
-		m[i*0x9e3779b97f4a7c15] = i
+	for _, size := range []uint64{1 << 16, 1 << 22} {
+		b.Run(strconv.FormatUint(size, 10), func(b *testing.B) {
+			a := memtest.Local(b)
+			f, err := hashmap.Freeze(a, func(yield func(uint64, uint64) bool) {
+				for i := range size {
+					if !yield(i*0x9e3779b97f4a7c15, i) {
+						return
+					}
+				}
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer f.Close()
+			i := uint64(0)
+			for b.Loop() {
+				if _, ok := f.Get((i * 0x2545f4914f6cdd1d % size) * 0x9e3779b97f4a7c15); !ok {
+					b.Fatal("missing key")
+				}
+				i++
+			}
+		})
 	}
-	f, err := hashmap.Freeze(a, maps.All(m))
-	if err != nil {
-		b.Fatal(err)
-	}
-	defer f.Close()
-	i := uint64(0)
-	for b.Loop() {
-		if _, ok := f.Get((i % size) * 0x9e3779b97f4a7c15); !ok {
-			b.Fatal("missing key")
-		}
-		i++
+}
+
+func BenchmarkFrozenStringsGet(b *testing.B) {
+	for _, size := range []int{1 << 16, 1 << 22} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			a := memtest.Local(b)
+			key := func(i int) string { return "key-" + strconv.Itoa(i) }
+			f, err := hashmap.FreezeStrings(a, func(yield func(string, int) bool) {
+				for i := range size {
+					if !yield(key(i), i) {
+						return
+					}
+				}
+			})
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer f.Close()
+			keys := make([][]byte, min(size, 1<<20))
+			for i := range keys {
+				keys[i] = []byte(key(i * 0x2545f491 % size))
+			}
+			i := 0
+			for b.Loop() {
+				if _, ok := f.GetBytes(keys[i&(len(keys)-1)]); !ok {
+					b.Fatal("missing key")
+				}
+				i++
+			}
+		})
 	}
 }
