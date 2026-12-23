@@ -101,6 +101,8 @@ there:
 | `String` | UTF-8 bytes | `NewString`, `AppendString` | `FreeString` |
 | `Ref[T]` | nothing | `Ptr.Ref`, `Slice.Ref`, `typedarena` | its owner |
 | `View[T]` | nothing | `Slice.View` | its owner |
+| `ConstRef[T]` | nothing, read-only | `Ptr.Const`, `Ref.Const` | its owner |
+| `ConstView[T]` | nothing, read-only | `Slice.Const`, `View.Const`, `String.Const`, `Region.Const` | its owner |
 | `Index[T]` | nothing, in 4 bytes | `Region.Grow`, `Region.IndexAt` | its `Region` |
 | `pool.Item[T]` | one `T` | `Pool.Get` | `Pool.Put` |
 | `Pinned[T]` | a pin of a Go `*T` | `Pin` | `Unpin`, `Pins.UnpinAll` |
@@ -112,6 +114,14 @@ there:
 `Ptr.Value`, `Slice.Elems` and `String.String` hand out ordinary Go pointers,
 slices and strings for access. Those stay valid until the handle is freed or
 resized and must not outlive it.
+
+### Read-only handles
+
+`ConstRef` and `ConstView` give code read access without write access: `Load`,
+`At`, `All`, `Values` and `CopyTo` return copies, and nothing returns a pointer or
+slice to write through. Like `Ref` and `View` they own nothing, are not checked
+for liveness, and may be stored off-heap. `ConstString` reads a `ConstView[byte]`
+as a string without copying.
 
 ### Pinned Go objects
 
