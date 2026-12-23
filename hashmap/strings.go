@@ -207,3 +207,15 @@ func (m *InlineStrings[V]) freeKeys(a memory.Allocator) error {
 func (m *InlineStrings[V]) Free(a memory.Allocator) error {
 	return errors.Join(m.freeKeys(a), m.table.Free(a))
 }
+
+// ConstStrings is the read-only side of a map keyed by text, which Strings,
+// InlineStrings and FrozenStrings satisfy.
+type ConstStrings[V any] interface {
+	Len() int
+	Get(key string) (V, bool)
+	GetBytes(key []byte) (V, bool)
+	Contains(key string) bool
+	All() iter.Seq2[string, V]
+	Keys() iter.Seq[string]
+	Values() iter.Seq[V]
+}

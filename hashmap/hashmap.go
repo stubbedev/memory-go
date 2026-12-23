@@ -211,3 +211,15 @@ func all[K comparable, V any](t *swiss.Table[entry[K, V]]) iter.Seq2[K, V] {
 		t.All("hashmap", func(e *entry[K, V]) bool { return yield(e.Key, e.Value) })
 	}
 }
+
+// Const is the read-only side of a map keyed by K, which Map, Inline and Frozen
+// satisfy. A function that only reads a map takes a Const, so it can be handed
+// any of them and cannot change the entries through it.
+type Const[K comparable, V any] interface {
+	Len() int
+	Get(key K) (V, bool)
+	Contains(key K) bool
+	All() iter.Seq2[K, V]
+	Keys() iter.Seq[K]
+	Values() iter.Seq[V]
+}

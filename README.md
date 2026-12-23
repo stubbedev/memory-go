@@ -196,6 +196,14 @@ Registered types may hold memory handles such as `memory.String`; the `Value`
 copies the handle, not what it owns. `memory.CheckType` applies the same
 pointer check to any type.
 
+## Read-only containers
+
+`hashmap.Const`, `hashmap.ConstStrings`, `btree.Const` and `intern.Const` are the
+read-only sides of the containers: lookups, `Len` and iteration. A function that
+only reads takes one, so it can be handed a `Map`, an `Inline` or a frozen map and
+cannot change the entries through it short of a type assertion. `Vector.Const`
+and `Inline.Const` return a `memory.ConstView`.
+
 ## Containers inside off-heap values
 
 A `vector.Vector` or `hashmap.Map` holds its allocator and Go slices or closures,

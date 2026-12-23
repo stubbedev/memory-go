@@ -480,3 +480,19 @@ func (t *Tree[K, V]) Free() error {
 	t.mods++
 	return errors.Join(t.nodes.Free(), t.kids.Free())
 }
+
+// Const is the read-only side of an ordered map, which Tree and Frozen satisfy.
+// A function that only reads one takes a Const, so it can be handed either and
+// cannot change the entries through it.
+type Const[K, V any] interface {
+	Len() int
+	Get(key K) (V, bool)
+	Min() (K, V, bool)
+	Max() (K, V, bool)
+	All() iter.Seq2[K, V]
+	From(from K) iter.Seq2[K, V]
+	Range(from, to K) iter.Seq2[K, V]
+	Backward() iter.Seq2[K, V]
+	Keys() iter.Seq[K]
+	Values() iter.Seq[V]
+}

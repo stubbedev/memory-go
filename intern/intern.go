@@ -102,3 +102,11 @@ func (t *Table) Intern(text string) (Symbol, error) {
 func (t *Table) Free() error {
 	return errors.Join(t.table.Free(t.alloc), t.names.Free(), t.text.Free())
 }
+
+// Const is the read-only side of a string table, which Table and Frozen
+// satisfy.
+type Const interface {
+	Len() int
+	Text(s Symbol) string
+	Lookup(text string) (Symbol, bool)
+}
