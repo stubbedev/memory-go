@@ -511,7 +511,7 @@ parent's add up to the true total, so pass both to `SyncMemoryLimit`.
 | `linkedlist` | Doubly linked list in one pooled node vector linked by index; freed nodes are reused, `Clip` compacts |
 | `minheap` | Binary heap ordered by a `less` func, with `DeleteFunc` and `Clip` |
 | `typedarena` | Chunked bump allocator for one type, handing out `Ref`s; `Reset` reuses its warm chunks, `Free` releases them |
-| `pool` | Free-list allocator for one type: `Get` and `Put` individual values without touching the allocator |
+| `pool` | Free-list allocator for one type: `Get` and `Put` individual values without touching the allocator; `Inline` to store inside off-heap values |
 | `heapref` | Go-heap values such as funcs, interfaces and maps named from off-heap memory by pointer-free handles: `Table`, `Weak` and `Funcs` |
 | `union` | Tagged union: a `Value` holds one value of any registered pointer-free type, so interface-typed data can live off-heap |
 | `heapslab` | `Pool` and `Arena` for one type that holds Go pointers, carved from Go-heap chunks; `Put` and `Reset` zero what they take back |

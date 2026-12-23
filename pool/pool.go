@@ -45,75 +45,84 @@ func (it Item[T]) Value() *T {
 // IsNil reports whether it refers to nothing.
 func (it Item[T]) IsNil() bool { return it.r.IsNil() }
 
-// Pool hands out zeroed Ts and takes them back for reuse. It is not safe for
+// Inline is a Pool that holds no Go pointers, so it may be stored off-heap: as
+// a field of a value from memory.New or inside another container. Calls that
+// may allocate or free take the allocator, which must be the same on every
+// call. It allocates nothing until the first Get. It is not safe for
 // concurrent use.
-type Pool[T any] struct {
-	c    *chunks.Chunks[slot.Slot[T]]
+type Inline[T any] struct {
+	c    chunks.Chunks[slot.Slot[T]]
 	free memory.Ref[slot.Slot[T]]
 	id   uint64
 	n    int
 }
 
-// New returns a Pool that grows by chunkSize values at a time. It allocates
-// the first chunk immediately.
-func New[T any](a memory.Allocator, chunkSize int) (*Pool[T], error) {
+// MakeInline returns an Inline that grows by chunkSize values at a time.
+func MakeInline[T any](chunkSize int) (Inline[T], error) {
 	var zero T
 	if unsafe.Sizeof(zero) == 0 {
-		return nil, fmt.Errorf("pool: %s: %w", reflect.TypeFor[T](), ErrZeroSize)
+		return Inline[T]{}, fmt.Errorf("pool: %s: %w", reflect.TypeFor[T](), ErrZeroSize)
 	}
-	c, err := chunks.New[slot.Slot[T]](a, chunkSize)
+	c, err := chunks.Make[slot.Slot[T]](chunkSize)
 	if err != nil {
-		return nil, err
+		return Inline[T]{}, err
 	}
-	return &Pool[T]{c: c, id: slot.NewID()}, nil
+	return Inline[T]{c: c, id: slot.NewID()}, nil
 }
 
 // Len returns the number of Items handed out and not yet put back.
-func (p *Pool[T]) Len() int { return p.n }
+func (p *Inline[T]) Len() int { return p.n }
 
 func nextOf[T any](s *slot.Slot[T]) *memory.Ref[slot.Slot[T]] {
 	return (*memory.Ref[slot.Slot[T]])(unsafe.Pointer(&s.Value))
 }
 
 // Get returns a zeroed T.
-func (p *Pool[T]) Get() (Item[T], error) {
-	r, recycled, err := p.take()
-	if err != nil {
-		return Item[T]{}, err
+func (p *Inline[T]) Get(a memory.Allocator) (Item[T], error) {
+	r, ok := p.pop()
+	if !ok {
+		return p.fresh(a)
 	}
-	if recycled {
-		*r.Value() = slot.Slot[T]{}
-	}
-	r.Value().Mark(p.id)
-	p.n++
-	return Item[T]{r: r}, nil
+	*r.Value() = slot.Slot[T]{}
+	return p.lend(r), nil
 }
 
 // GetUninit is Get without zeroing a recycled value, which then holds what it
 // held when it was put back, with its first eight bytes overwritten. Use it only
 // for a value that is written in full before it is read.
-func (p *Pool[T]) GetUninit() (Item[T], error) {
-	r, _, err := p.take()
+func (p *Inline[T]) GetUninit(a memory.Allocator) (Item[T], error) {
+	r, ok := p.pop()
+	if !ok {
+		return p.fresh(a)
+	}
+	return p.lend(r), nil
+}
+
+func (p *Inline[T]) pop() (memory.Ref[slot.Slot[T]], bool) {
+	r := p.free
+	if r.IsNil() {
+		return r, false
+	}
+	p.free = *nextOf(r.Value())
+	return r, true
+}
+
+func (p *Inline[T]) fresh(a memory.Allocator) (Item[T], error) {
+	r, err := p.c.Take(a)
 	if err != nil {
 		return Item[T]{}, err
 	}
-	r.Value().Mark(p.id)
-	p.n++
-	return Item[T]{r: r}, nil
+	return p.lend(r), nil
 }
 
-func (p *Pool[T]) take() (memory.Ref[slot.Slot[T]], bool, error) {
-	r := p.free
-	if r.IsNil() {
-		fresh, err := p.c.Take()
-		return fresh, false, err
-	}
-	p.free = *nextOf(r.Value())
-	return r, true, nil
+func (p *Inline[T]) lend(r memory.Ref[slot.Slot[T]]) Item[T] {
+	r.Value().Mark(p.id)
+	p.n++
+	return Item[T]{r: r}
 }
 
 // Put returns it to p, invalidating it.
-func (p *Pool[T]) Put(it Item[T]) {
+func (p *Inline[T]) Put(it Item[T]) {
 	if it.r.IsNil() {
 		panic("pool: Put of the zero Item")
 	}
@@ -126,9 +135,44 @@ func (p *Pool[T]) Put(it Item[T]) {
 	p.n--
 }
 
+// Free releases every chunk, invalidating all Items, and leaves p empty and
+// ready for reuse.
+func (p *Inline[T]) Free(a memory.Allocator) error {
+	p.free, p.n = memory.Ref[slot.Slot[T]]{}, 0
+	return p.c.Free(a)
+}
+
+// Pool hands out zeroed Ts and takes them back for reuse. It is not safe for
+// concurrent use.
+type Pool[T any] struct {
+	alloc memory.Allocator
+	items Inline[T]
+}
+
+// New returns a Pool that grows by chunkSize values at a time. It allocates
+// nothing until the first Get.
+func New[T any](a memory.Allocator, chunkSize int) (*Pool[T], error) {
+	items, err := MakeInline[T](chunkSize)
+	if err != nil {
+		return nil, err
+	}
+	return &Pool[T]{alloc: a, items: items}, nil
+}
+
+// Len returns the number of Items handed out and not yet put back.
+func (p *Pool[T]) Len() int { return p.items.Len() }
+
+// Get returns a zeroed T.
+func (p *Pool[T]) Get() (Item[T], error) { return p.items.Get(p.alloc) }
+
+// GetUninit is Get without zeroing a recycled value, which then holds what it
+// held when it was put back, with its first eight bytes overwritten. Use it only
+// for a value that is written in full before it is read.
+func (p *Pool[T]) GetUninit() (Item[T], error) { return p.items.GetUninit(p.alloc) }
+
+// Put returns it to p, invalidating it.
+func (p *Pool[T]) Put(it Item[T]) { p.items.Put(it) }
+
 // Free releases every chunk, invalidating all Items. p must not be used
 // afterwards.
-func (p *Pool[T]) Free() error {
-	p.free, p.n = memory.Ref[slot.Slot[T]]{}, 0
-	return p.c.Free()
-}
+func (p *Pool[T]) Free() error { return p.items.Free(p.alloc) }

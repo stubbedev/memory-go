@@ -152,6 +152,9 @@ func TestSlotOverhead(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer p.Free()
+	if _, err := p.Get(); err != nil {
+		t.Fatal(err)
+	}
 	perValue := a.Stats().Bytes / chunk
 	want := 24
 	if memory.Checked {
@@ -229,5 +232,47 @@ func TestGetUninitReusesWithoutClearing(t *testing.T) {
 	}
 	if again.Value()[1] != 2 {
 		t.Fatalf("value = %v, want its second word kept", *again.Value())
+	}
+}
+
+type freeList struct {
+	Items pool.Inline[[2]uint64]
+	Held  [4]pool.Item[[2]uint64]
+}
+
+func TestInlineLivesInsideOffHeapValues(t *testing.T) {
+	t.Parallel()
+
+	a := memtest.Local(t)
+	p, err := memory.New[freeList](a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl := p.Value()
+	if fl.Items, err = pool.MakeInline[[2]uint64](2); err != nil {
+		t.Fatal(err)
+	}
+	for i := range fl.Held {
+		if fl.Held[i], err = fl.Items.Get(a); err != nil {
+			t.Fatal(err)
+		}
+		fl.Held[i].Value()[0] = uint64(i)
+	}
+	if fl.Items.Len() != len(fl.Held) {
+		t.Fatalf("Len = %d", fl.Items.Len())
+	}
+	fl.Items.Put(fl.Held[1])
+	again, err := fl.Items.Get(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *again.Value() != [2]uint64{} {
+		t.Fatalf("recycled value = %v, want zeroed", *again.Value())
+	}
+	if err := fl.Items.Free(a); err != nil {
+		t.Fatal(err)
+	}
+	if err := memory.Free(a, p); err != nil {
+		t.Fatal(err)
 	}
 }

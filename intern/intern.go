@@ -40,11 +40,11 @@ type textStore interface {
 
 // New returns an empty Table.
 func New(a memory.Allocator) (*Table, error) {
-	text, err := chunks.New[byte](a, textChunk)
+	text, err := chunks.Make[byte](textChunk)
 	if err != nil {
 		return nil, err
 	}
-	return newTable(a, chunkStore{text}), nil
+	return newTable(a, &chunkStore{alloc: a, chunks: text}), nil
 }
 
 func newTable(a memory.Allocator, text textStore) *Table {
@@ -123,10 +123,13 @@ func (t *Table) Free() error {
 	return errors.Join(t.table.Free(t.alloc), t.names.Free(t.alloc), t.text.free())
 }
 
-type chunkStore struct{ chunks *chunks.Chunks[byte] }
+type chunkStore struct {
+	alloc  memory.Allocator
+	chunks chunks.Chunks[byte]
+}
 
-func (s chunkStore) add(text string) (memory.View[byte], error) {
-	view, err := s.chunks.TakeView(len(text))
+func (s *chunkStore) add(text string) (memory.View[byte], error) {
+	view, err := s.chunks.TakeView(s.alloc, len(text))
 	if err != nil {
 		return memory.View[byte]{}, err
 	}
@@ -134,8 +137,8 @@ func (s chunkStore) add(text string) (memory.View[byte], error) {
 	return view, nil
 }
 
-func (chunkStore) sync() error   { return nil }
-func (s chunkStore) free() error { return s.chunks.Free() }
+func (*chunkStore) sync() error   { return nil }
+func (s *chunkStore) free() error { return s.chunks.Free(s.alloc) }
 
 // Const is the read-only side of a string table, which Table and Frozen
 // satisfy.

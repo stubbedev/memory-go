@@ -7,6 +7,7 @@ import (
 	"fmt"
 
 	memory "github.com/stubbedev/memory-go"
+	"github.com/stubbedev/memory-go/vector"
 )
 
 var (
@@ -17,64 +18,70 @@ var (
 )
 
 // Chunks hands out zeroed Ts from chunks of a fixed size. Runs longer than a
-// chunk get a chunk of their own.
+// chunk get a chunk of their own. It holds no Go pointers, so it may be stored
+// off-heap; calls that may allocate or free take the allocator, which must be
+// the same on every call.
 type Chunks[T any] struct {
-	alloc memory.Allocator
 	size  int
-	full  []memory.Slice[T]
-	big   []memory.Slice[T]
-	elems []T
+	full  vector.Inline[memory.Slice[T]]
+	big   vector.Inline[memory.Slice[T]]
+	chunk memory.Slice[T]
 	cur   int
 	used  int
 }
 
-// New returns Chunks of size elements each and allocates the first one.
-func New[T any](a memory.Allocator, size int) (*Chunks[T], error) {
+// Make returns Chunks of size elements each. It allocates nothing until the
+// first Take.
+func Make[T any](size int) (Chunks[T], error) {
 	if size <= 0 {
-		return nil, fmt.Errorf("chunk size %d: %w", size, ErrSize)
+		return Chunks[T]{}, fmt.Errorf("chunk size %d: %w", size, ErrSize)
 	}
-	first, err := memory.MakeSlice[T](a, size)
-	if err != nil {
-		return nil, err
+	if err := memory.CheckType[T](); err != nil {
+		return Chunks[T]{}, err
 	}
-	return &Chunks[T]{alloc: a, size: size, full: []memory.Slice[T]{first}, elems: first.Elems()}, nil
+	return Chunks[T]{size: size, cur: -1, used: size}, nil
 }
 
-func (c *Chunks[T]) reserve(n int) error {
-	if n <= c.size-c.used {
+func (c *Chunks[T]) reserve(a memory.Allocator, n int) error {
+	if n <= c.size-c.used && c.cur >= 0 {
 		return nil
 	}
-	if c.cur+1 < len(c.full) {
+	if c.cur+1 < c.full.Len() {
 		c.cur++
-		c.elems = c.full[c.cur].Elems()
-		clear(c.elems)
+		c.chunk = c.full.At(c.cur)
+		clear(c.chunk.Elems())
 		c.used = 0
 		return nil
 	}
-	next, err := memory.MakeSlice[T](c.alloc, c.size)
+	if err := c.full.Reserve(a, c.full.Len()+1); err != nil {
+		return err
+	}
+	next, err := memory.MakeSlice[T](a, c.size)
 	if err != nil {
 		return err
 	}
-	c.full = append(c.full, next)
-	c.cur, c.used, c.elems = len(c.full)-1, 0, next.Elems()
+	if err := c.full.Push(a, next); err != nil {
+		return errors.Join(err, memory.FreeSlice(a, next))
+	}
+	c.chunk, c.cur, c.used = next, c.full.Len()-1, 0
 	return nil
 }
 
 // Take returns a reference to a new zeroed T.
-func (c *Chunks[T]) Take() (memory.Ref[T], error) {
+func (c *Chunks[T]) Take(a memory.Allocator) (memory.Ref[T], error) {
 	if c.used == c.size {
-		if err := c.reserve(1); err != nil {
+		if err := c.reserve(a, 1); err != nil {
 			return memory.Ref[T]{}, err
 		}
 	}
-	r := c.full[c.cur].Ref(c.used)
+	r := c.chunk.Ref(c.used)
 	c.used++
 	return r, nil
 }
 
 // TakeSlice returns n new zeroed Ts.
-func (c *Chunks[T]) TakeSlice(n int) ([]T, error) {
-	v, err := c.TakeView(n)
+func (c *Chunks[T]) TakeSlice(a memory.Allocator, n int) ([]T, error) {
+	v, err := c.TakeView(a, n)
 	if err != nil {
 		return nil, err
 	}
@@ -82,52 +89,63 @@ func (c *Chunks[T]) TakeSlice(n int) ([]T, error) {
 }
 
 // TakeView returns n new zeroed Ts as a handle that may be stored off-heap.
-func (c *Chunks[T]) TakeView(n int) (memory.View[T], error) {
+func (c *Chunks[T]) TakeView(a memory.Allocator, n int) (memory.View[T], error) {
 	if n < 0 || n > c.size {
-		s, err := memory.MakeSlice[T](c.alloc, n)
-		if err != nil {
-			return memory.View[T]{}, err
-		}
-		c.big = append(c.big, s)
-		return s.View(0, n), nil
+		return c.takeBig(a, n)
 	}
-	if err := c.reserve(n); err != nil {
+	if err := c.reserve(a, n); err != nil {
 		return memory.View[T]{}, err
 	}
-	v := c.full[c.cur].View(c.used, c.used+n)
+	v := c.chunk.View(c.used, c.used+n)
 	c.used += n
 	return v, nil
 }
 
-func (c *Chunks[T]) freeBig() error {
-	errs := make([]error, 0, len(c.big))
-	for _, s := range c.big {
-		errs = append(errs, memory.FreeSlice(c.alloc, s))
+func (c *Chunks[T]) takeBig(a memory.Allocator, n int) (memory.View[T], error) {
+	if err := c.big.Reserve(a, c.big.Len()+1); err != nil {
+		return memory.View[T]{}, err
 	}
-	c.big = nil
+	s, err := memory.MakeSlice[T](a, n)
+	if err != nil {
+		return memory.View[T]{}, err
+	}
+	if err := c.big.Push(a, s); err != nil {
+		return memory.View[T]{}, errors.Join(err, memory.FreeSlice(a, s))
+	}
+	return s.View(0, n), nil
+}
+
+func (c *Chunks[T]) freeBig(a memory.Allocator) error {
+	errs := make([]error, 0, c.big.Len()+1)
+	for s := range c.big.Values() {
+		errs = append(errs, memory.FreeSlice(a, s))
+	}
+	errs = append(errs, c.big.Free(a))
 	return errors.Join(errs...)
 }
 
 // Reset makes all chunk memory available again, zeroed, and frees the
 // oversized runs.
-func (c *Chunks[T]) Reset() error {
-	dirty := c.size
-	if c.cur == 0 {
-		dirty = c.used
+func (c *Chunks[T]) Reset(a memory.Allocator) error {
+	if c.full.Len() > 0 {
+		dirty := c.size
+		if c.cur == 0 {
+			dirty = c.used
+		}
+		c.chunk = c.full.At(0)
+		clear(c.chunk.Elems()[:dirty])
+		c.cur, c.used = 0, 0
 	}
-	c.elems = c.full[0].Elems()
-	clear(c.elems[:dirty])
-	c.cur, c.used = 0, 0
-	return c.freeBig()
+	return c.freeBig(a)
 }
 
-// Free releases every chunk. c must not be used afterwards.
-func (c *Chunks[T]) Free() error {
-	errs := make([]error, 0, len(c.full)+1)
-	for _, s := range c.full {
-		errs = append(errs, memory.FreeSlice(c.alloc, s))
+// Free releases every chunk, leaving c empty and ready for reuse.
+func (c *Chunks[T]) Free(a memory.Allocator) error {
+	errs := make([]error, 0, c.full.Len()+2)
+	for s := range c.full.Values() {
+		errs = append(errs, memory.FreeSlice(a, s))
 	}
-	errs = append(errs, c.freeBig())
-	c.full, c.elems, c.cur, c.used = nil, nil, 0, 0
+	errs = append(errs, c.full.Free(a), c.freeBig(a))
+	c.chunk, c.cur, c.used = memory.Slice[T]{}, -1, c.size
 	return errors.Join(errs...)
 }
