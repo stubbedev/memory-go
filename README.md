@@ -100,9 +100,9 @@ there:
 | `Slice[T]` | `n` consecutive `T`s | `MakeSlice`, `ResizeSlice` | `FreeSlice` |
 | `String` | UTF-8 bytes | `NewString`, `AppendString` | `FreeString` |
 | `Ref[T]` | nothing | `Ptr.Ref`, `Slice.Ref`, `typedarena` | its owner |
-| `View[T]` | nothing | `Slice.View` | its owner |
+| `View[T]` | nothing | `Slice.View`, `Region.View` | its owner |
 | `ConstRef[T]` | nothing, read-only | `Ptr.Const`, `Ref.Const` | its owner |
-| `ConstView[T]` | nothing, read-only | `Slice.Const`, `View.Const`, `String.Const`, `Region.Const` | its owner |
+| `ConstView[T]` | nothing, read-only | `Slice.Const`, `View.Const`, `String.Const`, `Region.Const`, `Vector.Const` | its owner |
 | `Index[T]` | nothing, in 4 bytes | `Region.Grow`, `Region.IndexAt` | its `Region` |
 | `pool.Item[T]` | one `T` | `Pool.Get` | `Pool.Put` |
 | `Pinned[T]` | a pin of a Go `*T` | `Pin` | `Unpin`, `Pins.UnpinAll` |
@@ -200,9 +200,10 @@ pointer check to any type.
 
 A `vector.Vector` or `hashmap.Map` holds its allocator and Go slices or closures,
 so it lives on the Go heap and cannot be a field of an off-heap value.
-`hashmap.Inline` and `hashmap.InlineStrings` hold only handles and plain data, so
-they can: as fields of a value from `memory.New`, elements of a vector, or values
-of another map, which makes a whole `map[K]map[string]V` shape off-heap. Calls
+`vector.Inline`, `hashmap.Inline` and `hashmap.InlineStrings` hold only handles
+and plain data, so they can: as fields of a value from `memory.New`, elements of a vector, or values
+of another map, which makes a whole `map[K][]V` or `map[K]map[string]V` shape
+off-heap. Calls
 that allocate or free take the allocator, which must be the same on every call.
 The zero value is empty, holds no memory, and is ready for use, so a zeroed
 allocation needs no setup. An inline container is a handle: copying it copies
@@ -431,7 +432,7 @@ parent's add up to the true total, so pass both to `SyncMemoryLimit`.
 | Package | What it is |
 | --- | --- |
 | `memory` | Allocators, `Region` (anonymous or file-backed), the `Ptr`, `Ref`, `Slice`, `View`, `Index`, `String` and `Pinned` handles, and `Owned` |
-| `vector` | Growable slice: `Push`, `Pop`, `At`, `Ptr`, `Set`, `RemoveAt`, `DeleteFunc`, `Truncate`, `Reserve`, `Clip`, `All`, `Values`, `From`, and `Append` for bulk copies; `NewStable` never moves |
+| `vector` | Growable slice: `Push`, `Pop`, `At`, `Ptr`, `Set`, `RemoveAt`, `DeleteFunc`, `Truncate`, `Reserve`, `Clip`, `All`, `Values`, `Const`, `From`, and `Append` for bulk copies; `NewStable` never moves; `Inline` to store inside off-heap values |
 | `hashmap` | Swiss table: `Map` for comparable keys with an optional `Hasher` such as `Int`, `Strings` for text keys looked up without allocating, `Inline` and `InlineStrings` to store inside off-heap values; `Contains`, `Keys`, `Values`, `Clear`, `Clip`, a capacity hint, `Map.GetOrSet` and `Map.Upsert` that hash once, and `Map.GetMany` for batched lookups that overlap their cache misses |
 | `btree` | Ordered map with `Min`, `Max`, `All`, `Keys`, `Values`, `From`, `Range` and `Backward` |
 | `intern` | One copy of each distinct string, named by a 4-byte `Symbol` |

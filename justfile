@@ -43,6 +43,7 @@ fuzz time="30s":
     go test . -run='^$' -fuzz='^FuzzShared$' -fuzztime={{time}} -fuzzminimizetime=5x
     go test . -run='^$' -fuzz='^FuzzArena$' -fuzztime={{time}} -fuzzminimizetime=5x
     go test ./vector -run='^$' -fuzz='^FuzzMatchesSlice$' -fuzztime={{time}}
+    go test ./vector -run='^$' -fuzz='^FuzzInlineMatchesSlice$' -fuzztime={{time}}
     go test ./hashmap -run='^$' -fuzz='^FuzzMatchesMap$' -fuzztime={{time}}
     go test ./hashmap -run='^$' -fuzz='^FuzzStringsMatchesMap$' -fuzztime={{time}}
     go test ./hashmap -run='^$' -fuzz='^FuzzInlineMatchesMap$' -fuzztime={{time}}

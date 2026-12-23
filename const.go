@@ -90,12 +90,7 @@ func (v ConstView[T]) elems() []T { return unsafe.Slice(v.p, v.n) }
 // long as their owner is.
 func ConstString(v ConstView[byte]) string { return unsafe.String(v.p, v.n) }
 
-func constOf[T any](elems []T) ConstView[T] {
-	if len(elems) == 0 {
-		return ConstView[T]{}
-	}
-	return ConstView[T]{p: unsafe.SliceData(elems), n: len(elems)}
-}
+func constOf[T any](elems []T) ConstView[T] { return viewOf(elems).Const() }
 
 // Const returns a read-only handle to the elements, valid until s is resized or
 // freed. It panics if s is already freed.

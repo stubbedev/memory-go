@@ -109,6 +109,10 @@ func (r *Region[T]) Cap() int { return r.limit }
 // Elems returns the elements as a Go slice.
 func (r *Region[T]) Elems() []T { return unsafe.Slice(r.base, r.n) }
 
+// View returns a handle to the elements, valid until Truncate drops them or r
+// is closed. Unlike Elems it may be stored off-heap.
+func (r *Region[T]) View() View[T] { return viewOf(r.Elems()) }
+
 // Grow appends n zeroed elements and returns the Index of the first. It does
 // not move existing elements. A frozen r returns ErrFrozen.
 func (r *Region[T]) Grow(n int) (Index[T], error) {

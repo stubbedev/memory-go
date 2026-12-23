@@ -2,6 +2,7 @@ package vector_test
 
 import (
 	"errors"
+	"iter"
 	"slices"
 	"testing"
 
@@ -43,7 +44,22 @@ func TestMatchesSliceOnGuarded(t *testing.T) {
 	matchesSlice(t, v, testkit.Seed(1, 1<<15))
 }
 
-func matchesSlice(t *testing.T, v *vector.Vector[uint64], data []byte) {
+type vectorUnderTest interface {
+	Len() int
+	Cap() int
+	Push(uint64) error
+	Pop() (uint64, bool)
+	RemoveAt(int) uint64
+	Set(int, uint64)
+	DeleteFunc(func(uint64) bool) int
+	Truncate(int)
+	Clip() error
+	Reserve(int) error
+	Slice() []uint64
+	All() iter.Seq2[int, uint64]
+}
+
+func matchesSlice(t *testing.T, v vectorUnderTest, data []byte) {
 	t.Helper()
 	ops := testkit.NewOps(data)
 	var model []uint64
