@@ -221,6 +221,8 @@ func TestOpenImageRejects(t *testing.T) {
 	overrun := slices.Clone(data)
 	table := binary.NativeEndian.Uint64(overrun[56:])
 	binary.NativeEndian.PutUint64(overrun[table+24:], 1<<40)
+	misaligned := slices.Insert(slices.Clone(data), int(table), make([]byte, 8)...)
+	binary.NativeEndian.PutUint64(misaligned[56:], table+8)
 	tests := []struct {
 		name string
 		path string
@@ -231,6 +233,7 @@ func TestOpenImageRejects(t *testing.T) {
 		{name: "empty", path: write("empty", nil), kind: "test", want: memory.ErrNotImageFile},
 		{name: "magic", path: write("magic", badMagic), kind: "test", want: memory.ErrNotImageFile},
 		{name: "truncated table", path: write("table", data[:len(data)-8]), kind: "test", want: memory.ErrNotImageFile},
+		{name: "misaligned table", path: write("misaligned", misaligned), kind: "test", want: memory.ErrNotImageFile},
 		{name: "section overruns", path: write("overrun", overrun), kind: "test", want: memory.ErrNotImageFile},
 		{name: "missing", path: filepath.Join(dir, "missing"), kind: "test", want: os.ErrNotExist},
 	}

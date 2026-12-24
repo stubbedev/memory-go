@@ -280,6 +280,8 @@ func (h *imageHeader) match(name, kind string, size int64) error {
 		return fmt.Errorf("memory: %s: holds a %q image, want %q: %w", name, kindName(h.kind), kind, ErrImageMismatch)
 	case size > math.MaxInt:
 		return fmt.Errorf("memory: %s: %d bytes do not fit in the address space: %w", name, size, ErrTooLarge)
+	case h.table%imageAlign != 0:
+		return fmt.Errorf("memory: %s: section table at %d is not aligned to %d bytes: %w", name, h.table, imageAlign, ErrNotImageFile)
 	case h.table > uint64(size) || uint64(h.sections) > (uint64(size)-h.table)/uint64(imageEntrySize):
 		return fmt.Errorf("memory: %s: section table of %d entries at %d overruns the file's %d bytes: %w", name, h.sections, h.table, size, ErrNotImageFile)
 	}
