@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"unsafe"
+
+	"github.com/stubbedev/memory-go/internal/raw"
 )
 
 const (
@@ -46,10 +48,6 @@ type imageHeader struct {
 	sections uint32
 	_        uint32
 	table    uint64
-}
-
-func (h *imageHeader) bytes() []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(h)), imageHeaderSize)
 }
 
 type imageEntry struct {
@@ -212,7 +210,7 @@ type Image struct {
 	kind     string
 	sections []imageSection
 	alloc    Allocator
-	mapping  constMapping
+	mapping  fileMapping
 }
 
 // Kind returns the kind the Image was built with.
@@ -323,7 +321,7 @@ func (img *Image) fill(f *os.File) (err error) {
 
 func (img *Image) writeTo(w *bufio.Writer) error {
 	h, entries := img.layout()
-	if _, err := w.Write(h.bytes()); err != nil {
+	if _, err := w.Write(raw.ValueBytes(&h)); err != nil {
 		return err
 	}
 	end := uint64(imageHeaderSize)
@@ -369,7 +367,7 @@ func OpenImage(path, kind string) (*Image, error) {
 	if size < imageHeaderSize {
 		return nil, fmt.Errorf("memory: %s: %d bytes is shorter than an image header: %w", f.Name(), size, ErrNotImageFile)
 	}
-	if _, err := io.ReadFull(f, h.bytes()); err != nil {
+	if _, err := io.ReadFull(f, raw.ValueBytes(&h)); err != nil {
 		return nil, fmt.Errorf("memory: read image header: %w", err)
 	}
 	if err := h.match(f.Name(), kind, size); err != nil {
@@ -409,7 +407,7 @@ func (h *imageHeader) match(name, kind string, size int) error {
 
 func kindName(k [imageKindSize]byte) string { return string(bytes.TrimRight(k[:], "\x00")) }
 
-func mappedSections(name string, m constMapping, h *imageHeader) ([]imageSection, error) {
+func mappedSections(name string, m fileMapping, h *imageHeader) ([]imageSection, error) {
 	size := uint64(m.size)
 	sections := make([]imageSection, h.sections)
 	for i := range sections {

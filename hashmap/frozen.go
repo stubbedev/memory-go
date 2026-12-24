@@ -4,10 +4,10 @@ import (
 	"errors"
 	"iter"
 	"reflect"
-	"unsafe"
 
 	memory "github.com/stubbedev/memory-go"
 	"github.com/stubbedev/memory-go/internal/frozen"
+	"github.com/stubbedev/memory-go/internal/raw"
 	"github.com/stubbedev/memory-go/internal/seq"
 	"github.com/stubbedev/memory-go/vector"
 )
@@ -44,10 +44,6 @@ type frozenEntry[K, V any] struct {
 	Value V
 }
 
-func keyBytes[K any](key *K) []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(key)), unsafe.Sizeof(*key))
-}
-
 // Freeze builds a Frozen from entries in memory from a. A key given twice
 // returns ErrDuplicateKey, and a key type that is not compared by its bytes
 // ErrKeyLayout. The layout depends only on the entries, not on their order.
@@ -77,7 +73,7 @@ func freezeEntries[K comparable, V any](a memory.Allocator, keys *vector.Inline[
 
 func buildFrozen[K comparable, V any](a memory.Allocator, b *memory.ImageBuilder, keys []K, values []V) error {
 	n := len(keys)
-	order, err := frozen.MakeIndex(a, b, n, func(i int) []byte { return keyBytes(&keys[i]) })
+	order, err := frozen.MakeIndex(a, b, n, func(i int) []byte { return raw.ValueBytes(&keys[i]) })
 	if err != nil {
 		return err
 	}
@@ -134,7 +130,7 @@ func (f *Frozen[K, V]) Close() error { return f.image.Close() }
 func (f *Frozen[K, V]) Len() int { return f.entries.Len() }
 
 func (f *Frozen[K, V]) find(key K) (V, bool) {
-	from, to := f.index.Bucket(keyBytes(&key))
+	from, to := f.index.Bucket(raw.ValueBytes(&key))
 	for i := from; i < to; i++ {
 		if e := f.entries.At(i); e.Key == key {
 			return e.Value, true
@@ -269,7 +265,7 @@ func (f *FrozenStrings[V]) Close() error { return f.image.Close() }
 func (f *FrozenStrings[V]) Len() int { return f.entries.Len() }
 
 func (f *FrozenStrings[V]) find(key string) (V, bool) {
-	from, to := f.index.Bucket(frozen.TextBytes(key))
+	from, to := f.index.Bucket(raw.TextBytes(key))
 	for i := from; i < to; i++ {
 		if e := f.entries.At(i); f.text.At(e.Key) == key {
 			return e.Value, true

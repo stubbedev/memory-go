@@ -31,7 +31,7 @@ const wordSize = int(unsafe.Sizeof(uint32(0)))
 // database.
 type ConstFile struct {
 	f       *os.File
-	mapping constMapping
+	mapping fileMapping
 }
 
 // OpenConstFile maps the file at path as long as it is now. An empty file is
@@ -88,10 +88,10 @@ func newConstFile(f *os.File, size int) (*ConstFile, error) {
 	return &ConstFile{f: f, mapping: m}, nil
 }
 
-func mapReadOnly(f *os.File, size int) (constMapping, error) {
-	m, err := osMapReadOnly(f, size)
+func mapReadOnly(f *os.File, size int) (fileMapping, error) {
+	m, err := osMapFile(f.Fd(), 0, size, readShared)
 	if err != nil {
-		return constMapping{}, fmt.Errorf("memory: map %d bytes of %s read-only: %w", size, f.Name(), err)
+		return fileMapping{}, fmt.Errorf("memory: map %d bytes of %s read-only: %w", size, f.Name(), err)
 	}
 	return m, nil
 }

@@ -4,14 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"unsafe"
 
 	memory "github.com/stubbedev/memory-go"
+	"github.com/stubbedev/memory-go/internal/raw"
 	"github.com/stubbedev/memory-go/vector"
 )
-
-// TextBytes returns the bytes of s without copying. They must not be written.
-func TextBytes(s string) []byte { return unsafe.Slice(unsafe.StringData(s), len(s)) }
 
 // Span locates one string in the bytes of a Text.
 type Span struct{ Off, Len uint32 }
@@ -76,7 +73,7 @@ func (s *Strings) Add(a memory.Allocator, text string) error {
 	if err := s.spans.Push(a, Span{Off: uint32(off), Len: uint32(len(text))}); err != nil {
 		return err
 	}
-	return s.bytes.Append(a, TextBytes(text)...)
+	return s.bytes.Append(a, raw.TextBytes(text)...)
 }
 
 // Len returns the number of strings.

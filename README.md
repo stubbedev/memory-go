@@ -155,7 +155,13 @@ the owner still holds the memory:
 | --- | --- | --- |
 | `BorrowString(b)` | `b` as a string | `b` is next written, freed or unmapped |
 | `BorrowBytes(elems)` | the memory of a `[]T` as bytes, readable and writable | `elems` is freed |
-| `ConstFile.Bytes` | the bytes of a mapped file, read-only | `Close` |
+| `BorrowValueBytes(&v)` | the memory of one value as bytes | `v` is freed |
+| `BorrowSlice[T](b)` | `b` as a `[]T`; panics if it does not fit | `b` is freed or unmapped |
+| `BorrowRange[T](b, off, n)` | `n` `T`s at an offset into `b`; an error if they do not fit | `b` is freed or unmapped |
+| `BorrowStringBytes(s)` | the bytes of a string, which must never be written | `s` is no longer held |
+| `ConstFile.Bytes`, `ConstMapping.Bytes` | the bytes of a mapped file, read-only | `Close` |
+| `Mapping.Bytes` | the bytes of a mapped file, readable and writable | `Close` or `Resize` |
+| `Secret.Bytes` | memory for a key or a password | `Close` |
 
 A substring of a borrowed string, or a subslice of borrowed bytes, is borrowed too.
 Clone what has to live longer. In particular, look a borrowed string up in a map,
@@ -175,12 +181,34 @@ keeps the buffer alive.
 3 ns per call. Copying 64 `uint16`s through it takes about 8 ns here, against 73 ns
 for a loop over `encoding/binary`. The bytes are in the byte order of the machine.
 
+`BorrowSlice` goes the other way, for loops that write whole pixels or samples into a
+byte buffer. The layout is checked once and the loop then has ordinary bounds checks:
+
+```go
+pixels := memory.BorrowSlice[uint32](img.Pix)
+for i := range pixels {
+	pixels[i] = 0xff000000 | uint32(bgr[3*i])<<16 | uint32(bgr[3*i+1])<<8 | uint32(bgr[3*i+2])
+}
+```
+
+It panics if `T` holds Go pointers, the length is not a whole number of `T`s, or the
+bytes are not aligned for `T`. `BorrowRange` makes the same checks and the bounds
+check, and returns an error, for offsets and counts read from a file or received from
+another process. A mapping made at a page-aligned offset is aligned for any `T`. A
+`[]byte` from `make` may not be, when it is small or stays on the stack: if the buffer
+is yours, make a `[]T` and use `BorrowBytes` for the byte view instead.
+
+`OffsetWithin(outer, inner)` tells whether `inner` is part of `outer`, by address, and
+where.
+
 `IdentityOf(s)` returns a `StringIdentity`: where the bytes of `s` are and how many
 there are. It is comparable and hashes in constant time, so it keys a cache of
 long strings that are passed around unchanged, or tells a test whether a string was
 copied. Equal identities are the same bytes; equal texts in two places have
 different ones. Holding one keeps an ordinary string alive, so its address is not
 reused; the identity of a borrowed string means nothing once its memory changes.
+`reflect.DeepEqual`, and with it `require.Equal`, agrees with `==` for identities and
+for every handle.
 
 `Settable(v)` returns a `reflect.Value` that can be set and read with `Interface`
 although it was reached through an unexported struct field.
@@ -214,6 +242,59 @@ snapshot, err := decode(c.Bytes()) // may point into c, so must not outlive it
   all POSIX record locks the process holds on it, so mapping a file of an open
   database and closing the descriptor right away would silently unlock the
   database. Close the `ConstFile` after the database.
+
+### Mapped descriptors
+
+These map `n` bytes at any offset of a file that is already open, given its
+descriptor: shared memory received from another process, a camera or graphics buffer,
+or a part of a file.
+
+| Function | Access | Writes |
+| --- | --- | --- |
+| `NewConstMapping(fd, off, n)` | read-only, shared | fault |
+| `NewMapping(fd, off, n)` | shared | reach the file and everyone who maps it |
+| `NewPrivateMapping(fd, off, n)` | copy on write | stay in this mapping |
+
+```go
+m, err := memory.NewMapping(f.Fd(), 0, stride*height)
+if err != nil {
+	return err
+}
+defer m.Close()
+pixels := memory.BorrowSlice[uint32](m.Bytes())
+```
+
+- The descriptor is used during the call only. It stays yours, and the mapping
+  outlives it. Closing it drops POSIX record locks as described above.
+- The bytes are never read, so a file offset shared with another process does not move.
+- Map a memory file that another process may have sealed against writing with
+  `NewPrivateMapping`: Linux before 6.7 refuses to map one shared, even read-only.
+- The other side can change shared bytes at any time, and on Unix cut the file so that
+  reading them faults. Copy what you validate before using it, and read the memory of
+  a process you do not trust under `debug.SetPanicOnFault`.
+- `Mapping.Populate(off, n)` takes the page faults of a range in one batch, and may run
+  on another goroutine than the one using the mapping. On Linux `Mapping.Resize(n)`
+  follows a file that grew or shrank and keeps the resident pages.
+
+### Secrets
+
+`NewSecret(n)` returns memory for a key or a password on pages of its own. The garbage
+collector never copies it, Linux leaves it out of core dumps, and `Close` erases it
+before giving it back. `Lock` also keeps it out of swap. That fails past
+`RLIMIT_MEMLOCK`, and the `Secret` stays usable, so the program decides whether to go
+on:
+
+```go
+key, err := memory.NewSecret(32)
+if err != nil {
+	return err
+}
+defer key.Close()
+if err := key.Lock(); err != nil {
+	log.Printf("the key may reach swap: %v", err)
+}
+derive(key.Bytes(), password)
+```
 
 ## Go values
 
@@ -466,7 +547,8 @@ reading an element that a writer truncated away since faults.
 
 `OpenConstFile(path)` maps an existing file of any format, and
 `OpenConstFilePrefix(path, n)` its first `n` bytes; see
-[Borrowed memory](#borrowed-memory).
+[Borrowed memory](#borrowed-memory). `NewMapping` and its siblings map a range of a file
+that is already open.
 
 What is guaranteed:
 
@@ -532,7 +614,7 @@ not be called on a frozen `Slice`.
 
 ### Prefaulting
 
-`Populate` and `Region.Populate` make memory resident in one batch, so a
+`Populate`, `Region.Populate` and `Mapping.Populate` make memory resident in one batch, so a
 latency-sensitive section takes no page faults on it. Contents do not change.
 
 ### The runtime
@@ -615,7 +697,7 @@ parent's add up to the true total, so pass both to `SyncMemoryLimit`.
 
 | Package | What it is |
 | --- | --- |
-| `memory` | Allocators, `Region` (anonymous or file-backed), the `Ptr`, `Ref`, `Slice`, `View`, `Index`, `String` and `Pinned` handles, `Owned`, `ConstFile` for existing files, and `BorrowString`, `BorrowBytes` and `IdentityOf` |
+| `memory` | Allocators, `Region` (anonymous or file-backed), the `Ptr`, `Ref`, `Slice`, `View`, `Index`, `String` and `Pinned` handles, `Owned`, `ConstFile`, `Mapping` and `ConstMapping` for existing files, `Secret`, and the `Borrow` functions, `OffsetWithin` and `IdentityOf` |
 | `vector` | Growable slice: `Push`, `Pop`, `At`, `Ptr`, `Set`, `RemoveAt`, `DeleteFunc`, `Truncate`, `Reserve`, `Clip`, `All`, `Values`, `Const`, `From`, and `Append` for bulk copies; `NewStable` never moves; `Inline` to store inside off-heap values |
 | `hashmap` | Swiss table: `Map` for comparable keys with an optional `Hasher` such as `Int`, `Strings` for text keys looked up without allocating, `Inline` and `InlineStrings` to store inside off-heap values; `Contains`, `Keys`, `Values`, `Clear`, `Clip`, a capacity hint, `Map.GetOrSet` and `Map.Upsert` that hash once, and `Map.GetMany` for batched lookups that overlap their cache misses; `Freeze` and `FreezeStrings` for immutable maps in an `Image` |
 | `btree` | Ordered map with `Min`, `Max`, `All`, `Keys`, `Values`, `From`, `Range` and `Backward`; `Inline` to store inside off-heap values, `Freeze` for an immutable one in an `Image` |

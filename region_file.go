@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"unsafe"
+
+	"github.com/stubbedev/memory-go/internal/raw"
 )
 
 const (
@@ -65,10 +67,6 @@ type regionFile struct {
 	section uintptr
 }
 
-func (h *regionHeader) bytes() []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(h)), regionHeaderSize)
-}
-
 func (r *Region[T]) header() *regionHeader { return (*regionHeader)(r.start()) }
 
 func headerFor(t reflect.Type) regionHeader {
@@ -118,7 +116,7 @@ func readRegionHeader(f *os.File, t reflect.Type, size int64) (regionHeader, err
 	if size < int64(regionHeaderSize) {
 		return got, fmt.Errorf("memory: %s: %d bytes is shorter than a region header: %w", f.Name(), size, ErrNotRegionFile)
 	}
-	if _, err := f.ReadAt(got.bytes(), 0); err != nil {
+	if _, err := f.ReadAt(raw.ValueBytes(&got), 0); err != nil {
 		return got, fmt.Errorf("memory: read region header: %w", err)
 	}
 	want := headerFor(t)
@@ -173,7 +171,7 @@ func NewRegionFile[T any](f *os.File, maxLen int) (*Region[T], error) {
 	t := reflect.TypeFor[T]()
 	if fileSize == 0 {
 		h := headerFor(t)
-		if _, err := f.WriteAt(h.bytes(), 0); err != nil {
+		if _, err := f.WriteAt(raw.ValueBytes(&h), 0); err != nil {
 			return nil, fmt.Errorf("memory: write region header: %w", err)
 		}
 		fileSize = int64(regionHeaderSize)

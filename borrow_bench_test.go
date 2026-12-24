@@ -79,6 +79,78 @@ func BenchmarkBorrowBytesCopy(b *testing.B) {
 	}
 }
 
+func BenchmarkFillPixels(b *testing.B) {
+	const pixels = 4096
+	pix, bgr := alignedBytes(4*pixels), make([]byte, 3*pixels)
+	b.Run("unsafe", func(b *testing.B) {
+		for b.Loop() {
+			src := bgr
+			for i := range pixels {
+				*(*uint32)(unsafe.Pointer(&pix[4*i])) = uint32(src[2]) | uint32(src[1])<<8 | uint32(src[0])<<16 | 0xff000000
+				src = src[3:]
+			}
+		}
+	})
+	b.Run("memory", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			src := bgr
+			words := memory.BorrowSlice[uint32](pix)
+			for i := range words {
+				words[i] = uint32(src[2]) | uint32(src[1])<<8 | uint32(src[0])<<16 | 0xff000000
+				src = src[3:]
+			}
+		}
+	})
+	b.Run("binary", func(b *testing.B) {
+		for b.Loop() {
+			src := bgr
+			for i := range pixels {
+				binary.LittleEndian.PutUint32(pix[4*i:], uint32(src[2])|uint32(src[1])<<8|uint32(src[0])<<16|0xff000000)
+				src = src[3:]
+			}
+		}
+	})
+}
+
+func BenchmarkBorrowOne(b *testing.B) {
+	raw := alignedBytes(64)
+	var pair borrowPair
+	total := 0
+	b.Run("slice/unsafe", func(b *testing.B) {
+		for b.Loop() {
+			total += len(unsafe.Slice((*borrowPair)(unsafe.Pointer(unsafe.SliceData(raw))), len(raw)/8))
+		}
+	})
+	b.Run("slice/memory", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			total += len(memory.BorrowSlice[borrowPair](raw))
+		}
+	})
+	b.Run("range/memory", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			part, err := memory.BorrowRange[borrowPair](raw, 16, 2)
+			if err != nil {
+				b.Fatal(err)
+			}
+			total += len(part)
+		}
+	})
+	b.Run("value/unsafe", func(b *testing.B) {
+		for b.Loop() {
+			total += copy(raw, unsafe.Slice((*byte)(unsafe.Pointer(&pair)), unsafe.Sizeof(pair)))
+		}
+	})
+	b.Run("value/memory", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			total += copy(raw, memory.BorrowValueBytes(&pair))
+		}
+	})
+}
+
 func BenchmarkSettable(b *testing.B) {
 	var x settableOuter
 	f := reflect.ValueOf(&x).Elem().Field(1)

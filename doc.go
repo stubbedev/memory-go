@@ -23,9 +23,14 @@
 // guard page and never reuses freed addresses, so use after free and overruns
 // fault where they happen.
 //
-// BorrowString, BorrowBytes and ConstFile.Bytes give access to memory that
-// something else owns, without copying. What they return is valid only while the
-// owner keeps the memory in place and, for strings, unchanged; this is not checked.
+// NewMapping, NewConstMapping and NewPrivateMapping map a range of a file that is
+// already open, such as memory shared by another process. Secret holds a key or a
+// password outside the Go heap and erases it when closed.
+//
+// The functions whose names start with Borrow, and the Bytes methods of mappings,
+// give access to memory that something else owns, without copying. What they
+// return is valid only while the owner keeps the memory in place and, for strings,
+// unchanged; this is not checked.
 //
 // Misuse panics instead of corrupting memory. Every allocation is tracked in a
 // side table or trailer recording its allocator, its size and whether it is live, so a

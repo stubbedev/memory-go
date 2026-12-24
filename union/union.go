@@ -22,6 +22,7 @@ import (
 	"unsafe"
 
 	memory "github.com/stubbedev/memory-go"
+	"github.com/stubbedev/memory-go/internal/raw"
 )
 
 // InlineSize is the largest payload, in bytes, kept inside a Value without
@@ -138,13 +139,9 @@ func Register[T any](r *Registry) (uint32, error) {
 	return id, nil
 }
 
-func bytesOf[T any](p *T) []byte {
-	return unsafe.Slice((*byte)(unsafe.Pointer(p)), unsafe.Sizeof(*p))
-}
-
 func decode[T any](payload []byte) T {
 	var x T
-	copy(bytesOf(&x), payload)
+	copy(raw.ValueBytes(&x), payload)
 	return x
 }
 
@@ -173,7 +170,7 @@ func StoreInterface(a memory.Allocator, r *Registry, x any) (Value, error) {
 
 func store[T any](a memory.Allocator, id uint32, x T) (Value, error) {
 	v := Value{id: id}
-	src := bytesOf(&x)
+	src := raw.ValueBytes(&x)
 	if len(src) <= InlineSize {
 		copy(v.inline[:], src)
 		return v, nil
