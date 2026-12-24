@@ -1,6 +1,10 @@
 package memory_test
 
 import (
+	"bytes"
+	"errors"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	memory "github.com/stubbedev/memory-go"
@@ -48,5 +52,50 @@ func BenchmarkRSSMap1MEntries(b *testing.B) {
 		if err := a.Close(); err != nil {
 			b.Fatal(err)
 		}
+	}
+}
+
+func BenchmarkRSSWriteImage128MiB(b *testing.B) {
+	chunk := bytes.Repeat([]byte("sections"), 128)
+	const chunks = 128 << 10
+	adds := []struct {
+		name string
+		add  func(*memory.ImageBuilder) error
+	}{
+		{name: "MakeSection", add: func(ib *memory.ImageBuilder) error {
+			section, err := memory.MakeSection[byte](ib, len(chunk)*chunks)
+			if err != nil {
+				return err
+			}
+			for part := range slices.Chunk(section, len(chunk)) {
+				copy(part, chunk)
+			}
+			return nil
+		}},
+		{name: "StreamSection", add: func(ib *memory.ImageBuilder) error {
+			return streamChunks(ib, chunk, chunks)
+		}},
+	}
+	for _, bc := range adds {
+		b.Run(bc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			path := filepath.Join(b.TempDir(), "img")
+			for b.Loop() {
+				var a memory.Local
+				base := testkit.Resident()
+				ib := newImageBuilder(b, &a)
+				if err := bc.add(ib); err != nil {
+					b.Fatal(err)
+				}
+				img := ib.Build()
+				if err := img.WriteFile(path); err != nil {
+					b.Fatal(err)
+				}
+				testkit.ReportRSS(b, base)
+				if err := errors.Join(img.Close(), a.Close()); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
