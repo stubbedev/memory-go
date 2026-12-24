@@ -241,7 +241,7 @@ func Section[T any](img *Image, i int) (ConstView[T], error) {
 	if s.n == 0 {
 		return ConstView[T]{}, nil
 	}
-	return ConstView[T]{p: (*T)(s.p), n: s.n}, nil
+	return ConstView[T]{p: s.p, n: s.n}, nil
 }
 
 // Close releases img, invalidating every view of its sections. Closing twice

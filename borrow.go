@@ -31,15 +31,15 @@ func mustBePlain[T any]() {
 // StringIdentity names a string by where its bytes are rather than by what they
 // say, so comparing or hashing one costs the same however long the string is. It
 // is comparable and may key a map. Two strings with equal identities are the same
-// bytes; strings with different ones may still be equal text. All empty strings
-// share the zero StringIdentity.
+// bytes; strings with different ones may still be equal text. reflect.DeepEqual
+// agrees with ==. All empty strings share the zero StringIdentity.
 //
 // A StringIdentity keeps the bytes of an ordinary Go string alive, so no other
 // string can take over its address while it is held. That does not extend to
 // strings that borrow memory, from BorrowString, ConstString or String.String:
 // their identity means nothing once that memory is written, freed or unmapped.
 type StringIdentity struct {
-	p *byte
+	p unsafe.Pointer
 	n int
 }
 
@@ -48,5 +48,5 @@ func IdentityOf(s string) StringIdentity {
 	if s == "" {
 		return StringIdentity{}
 	}
-	return StringIdentity{p: unsafe.StringData(s), n: len(s)}
+	return StringIdentity{p: unsafe.Pointer(unsafe.StringData(s)), n: len(s)}
 }

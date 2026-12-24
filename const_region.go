@@ -64,14 +64,16 @@ func (r *ConstRegion[T]) At(i Index[T]) T { return *elemAt(r.base, r.n, i) }
 
 // Ref returns a read-only reference to the element i refers to, valid until
 // Close. It panics if i is nil or past the end.
-func (r *ConstRegion[T]) Ref(i Index[T]) ConstRef[T] { return ConstRef[T]{p: elemAt(r.base, r.n, i)} }
+func (r *ConstRegion[T]) Ref(i Index[T]) ConstRef[T] {
+	return ConstRef[T]{p: unsafe.Pointer(elemAt(r.base, r.n, i))}
+}
 
 // Elems returns a read-only handle to the elements, valid until Close.
 func (r *ConstRegion[T]) Elems() ConstView[T] {
 	if r.n == 0 {
 		return ConstView[T]{}
 	}
-	return ConstView[T]{p: r.base, n: r.n}
+	return ConstView[T]{p: unsafe.Pointer(r.base), n: r.n}
 }
 
 // File returns the file backing r. It stays owned by r.
