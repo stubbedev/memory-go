@@ -4,7 +4,6 @@ import (
 	"errors"
 	"hash/maphash"
 	"iter"
-	"unsafe"
 
 	memory "github.com/stubbedev/memory-go"
 	"github.com/stubbedev/memory-go/internal/seq"
@@ -117,7 +116,7 @@ func (m *InlineStrings[V]) Contains(key string) bool { return m.find(key) != nil
 
 // GetBytes is Get for a key held as bytes, without converting it to a string.
 func (m *InlineStrings[V]) GetBytes(key []byte) (V, bool) {
-	return m.Get(unsafe.String(unsafe.SliceData(key), len(key)))
+	return m.Get(memory.BorrowString(key))
 }
 
 // Ptr returns a pointer to the value for key, or reports false if key is

@@ -83,10 +83,7 @@ func (s *Strings) Add(a memory.Allocator, text string) error {
 func (s *Strings) Len() int { return s.spans.Len() }
 
 // At returns string i, valid until the next Add or Free.
-func (s *Strings) At(i int) string {
-	b := s.Bytes(i)
-	return unsafe.String(unsafe.SliceData(b), len(b))
-}
+func (s *Strings) At(i int) string { return memory.BorrowString(s.Bytes(i)) }
 
 // Bytes returns the bytes of string i, valid until the next Add or Free.
 func (s *Strings) Bytes(i int) []byte {

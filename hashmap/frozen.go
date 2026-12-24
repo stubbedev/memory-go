@@ -284,7 +284,7 @@ func (f *FrozenStrings[V]) Get(key string) (V, bool) { return f.find(key) }
 
 // GetBytes is Get for a key held as bytes, without converting it to a string.
 func (f *FrozenStrings[V]) GetBytes(key []byte) (V, bool) {
-	return f.Get(unsafe.String(unsafe.SliceData(key), len(key)))
+	return f.Get(memory.BorrowString(key))
 }
 
 // Contains reports whether key is present.

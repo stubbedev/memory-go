@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"hash/maphash"
 	"math"
-	"unsafe"
 
 	memory "github.com/stubbedev/memory-go"
 	"github.com/stubbedev/memory-go/internal/chunks"
@@ -59,8 +58,7 @@ func (t *Table) Len() int { return t.names.Len() }
 // Text returns the string s names. The result reads off-heap memory and is valid
 // until Free. It panics if s is nil or from another Table with more strings.
 func (t *Table) Text(s Symbol) string {
-	b := t.names.At(int(s) - 1).Elems()
-	return unsafe.String(unsafe.SliceData(b), len(b))
+	return memory.BorrowString(t.names.At(int(s) - 1).Elems())
 }
 
 func (t *Table) find(text string, h uint64) *Symbol {

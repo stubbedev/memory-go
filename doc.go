@@ -15,12 +15,17 @@
 // Local serves a single goroutine, Shared several without contending, and Arena
 // frees whole groups of allocations at once. Region grows in place without moving,
 // and OpenRegion backs one with a file so that it persists and can be shared
-// between processes; OpenConstRegion maps one read-only. Region.Freeze and
+// between processes; OpenConstRegion maps one read-only, and OpenConstFile an
+// existing file of any format. Region.Freeze and
 // FreezeSlice make memory read-only, so that
 // a stray write faults.
 // Guarded is for tests: it gives every allocation pages of its own followed by a
 // guard page and never reuses freed addresses, so use after free and overruns
 // fault where they happen.
+//
+// BorrowString, BorrowBytes and ConstFile.Bytes give access to memory that
+// something else owns, without copying. What they return is valid only while the
+// owner keeps the memory in place and, for strings, unchanged; this is not checked.
 //
 // Misuse panics instead of corrupting memory. Every allocation is tracked in a
 // side table or trailer recording its allocator, its size and whether it is live, so a

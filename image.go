@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -362,12 +361,12 @@ func OpenImage(path, kind string) (*Image, error) {
 		return nil, fmt.Errorf("memory: open image: %w", err)
 	}
 	defer f.Close()
-	size, err := regionFileSize(f)
+	size, err := mappableSize(f)
 	if err != nil {
 		return nil, err
 	}
 	var h imageHeader
-	if size < int64(imageHeaderSize) {
+	if size < imageHeaderSize {
 		return nil, fmt.Errorf("memory: %s: %d bytes is shorter than an image header: %w", f.Name(), size, ErrNotImageFile)
 	}
 	if _, err := io.ReadFull(f, h.bytes()); err != nil {
@@ -376,9 +375,9 @@ func OpenImage(path, kind string) (*Image, error) {
 	if err := h.match(f.Name(), kind, size); err != nil {
 		return nil, err
 	}
-	m, err := mapReadOnly(f, int(size))
+	m, err := mapReadOnly(f, size)
 	if err != nil {
-		return nil, fmt.Errorf("memory: map %d bytes of %s read-only: %w", size, f.Name(), err)
+		return nil, err
 	}
 	sections, err := mappedSections(f.Name(), m, &h)
 	if err != nil {
@@ -387,7 +386,7 @@ func OpenImage(path, kind string) (*Image, error) {
 	return &Image{kind: kind, sections: sections, mapping: m}, nil
 }
 
-func (h *imageHeader) match(name, kind string, size int64) error {
+func (h *imageHeader) match(name, kind string, size int) error {
 	var want imageHeader
 	copy(want.magic[:], imageMagic)
 	copy(want.kind[:], kind)
@@ -400,8 +399,6 @@ func (h *imageHeader) match(name, kind string, size int64) error {
 		return fmt.Errorf("memory: %s: format version %d, want %d: %w", name, h.version, imageVersion, ErrNotImageFile)
 	case h.kind != want.kind:
 		return fmt.Errorf("memory: %s: holds a %q image, want %q: %w", name, kindName(h.kind), kind, ErrImageMismatch)
-	case size > math.MaxInt:
-		return fmt.Errorf("memory: %s: %d bytes do not fit in the address space: %w", name, size, ErrTooLarge)
 	case h.table%imageAlign != 0:
 		return fmt.Errorf("memory: %s: section table at %d is not aligned to %d bytes: %w", name, h.table, imageAlign, ErrNotImageFile)
 	case h.table > uint64(size) || uint64(h.sections) > (uint64(size)-h.table)/uint64(imageEntrySize):

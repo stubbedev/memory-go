@@ -113,14 +113,6 @@ func (h *regionHeader) match(name string, t reflect.Type, want *regionHeader) er
 	return nil
 }
 
-func regionFileSize(f *os.File) (int64, error) {
-	info, err := f.Stat()
-	if err != nil {
-		return 0, fmt.Errorf("memory: stat region file: %w", err)
-	}
-	return info.Size(), nil
-}
-
 func readRegionHeader(f *os.File, t reflect.Type, size int64) (regionHeader, error) {
 	var got regionHeader
 	if size < int64(regionHeaderSize) {
@@ -174,7 +166,7 @@ func NewRegionFile[T any](f *os.File, maxLen int) (*Region[T], error) {
 	if err != nil {
 		return nil, err
 	}
-	fileSize, err := regionFileSize(f)
+	fileSize, err := mappedFileSize(f)
 	if err != nil {
 		return nil, err
 	}

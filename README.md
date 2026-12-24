@@ -145,6 +145,76 @@ goroutine of the runtime's, so only a `Shared` can own handles; the type of
 collected after its `Shared` was closed leaves the memory alone, since `Close`
 already released it.
 
+## Borrowed memory
+
+These read memory that something else owns, without copying it and without
+`unsafe` in the calling code. None of them allocates, and none of them checks that
+the owner still holds the memory:
+
+| Function | Returns | Valid until |
+| --- | --- | --- |
+| `BorrowString(b)` | `b` as a string | `b` is next written, freed or unmapped |
+| `BorrowBytes(elems)` | the memory of a `[]T` as bytes, readable and writable | `elems` is freed |
+| `ConstFile.Bytes` | the bytes of a mapped file, read-only | `Close` |
+
+A substring of a borrowed string, or a subslice of borrowed bytes, is borrowed too.
+Clone what has to live longer. In particular, look a borrowed string up in a map,
+but never insert it as a key:
+
+```go
+path = append(append(path[:0], dir...), name...)
+if _, ok := seen[memory.BorrowString(path)]; !ok {
+	seen[string(path)] = struct{}{}
+}
+```
+
+A buffer on the Go heap that is never written again gives an ordinary string, which
+keeps the buffer alive.
+
+`BorrowBytes` checks that `T` is plain data and panics otherwise, which takes about
+3 ns per call. Copying 64 `uint16`s through it takes about 8 ns here, against 73 ns
+for a loop over `encoding/binary`. The bytes are in the byte order of the machine.
+
+`IdentityOf(s)` returns a `StringIdentity`: where the bytes of `s` are and how many
+there are. It is comparable and hashes in constant time, so it keys a cache of
+long strings that are passed around unchanged, or tells a test whether a string was
+copied. Equal identities are the same bytes; equal texts in two places have
+different ones. Holding one keeps an ordinary string alive, so its address is not
+reused; the identity of a borrowed string means nothing once its memory changes.
+
+`Settable(v)` returns a `reflect.Value` that can be set and read with `Interface`
+although it was reached through an unexported struct field.
+
+### Mapped files
+
+A `ConstFile` is an existing file mapped read-only and shared. An empty file is
+valid and has no bytes, and `OpenConstFilePrefix` returns an error wrapping
+`io.ErrUnexpectedEOF` if the file is too short.
+
+```go
+c, err := memory.OpenConstFile("commands.snapshot")
+if err != nil {
+	return err
+}
+defer c.Close()
+snapshot, err := decode(c.Bytes()) // may point into c, so must not outlive it
+```
+
+- Writing to the bytes faults. Reading them after `Close` faults, or reads what was
+  mapped there since; calling a method of a closed `ConstFile` panics.
+- On Unix the file can shrink while it is mapped, and reading a page that lies wholly
+  past its new end faults. The process then dies unless the goroutine set
+  `debug.SetPanicOnFault`. Map files that are replaced by renaming, or that no writer
+  cuts below the mapped length. Windows refuses to shrink a mapped file.
+- The bytes follow what other processes write, so they can change between two reads
+  and be seen half written. `LoadUint32(off)` loads an aligned word atomically and in
+  program order, which is what counters and headers written twice need. Several
+  loads are not a snapshot.
+- The file stays open until `Close`. On Unix, closing any descriptor of a file drops
+  all POSIX record locks the process holds on it, so mapping a file of an open
+  database and closing the descriptor right away would silently unlock the
+  database. Close the `ConstFile` after the database.
+
 ## Go values
 
 Off-heap memory cannot hold a func, interface, map or closure, but it can name
@@ -394,6 +464,10 @@ page cache. A `ConstRegion` has no `Grow`, `Truncate` or element pointers:
 itself is read-only. It sees the elements the file held when it was opened, and
 reading an element that a writer truncated away since faults.
 
+`OpenConstFile(path)` maps an existing file of any format, and
+`OpenConstFilePrefix(path, n)` its first `n` bytes; see
+[Borrowed memory](#borrowed-memory).
+
 What is guaranteed:
 
 - Writes reach the file's page cache at once: other processes mapping it see
@@ -492,8 +566,9 @@ Handing a `Mark` to `Release` after a `Reset` or `Free`, or from another arena,
 panics too.
 
 Not caught by `Local`, `Shared` and `Arena`: a stale handle whose memory was freed
-and has since been handed out again, `Ref`s, `View`s and `Index`es, and Go pointers
-or slices obtained from a handle and kept after it was freed. Run the tests on
+and has since been handed out again, `Ref`s, `View`s and `Index`es, Go pointers
+or slices obtained from a handle and kept after it was freed, and
+[borrowed memory](#borrowed-memory) kept after its owner released or changed it. Run the tests on
 `memory.Guarded` (see [Finding use after free](#finding-use-after-free)) to catch
 all of these except `Index`es, which belong to a `Region`. An `Arena` panics on a
 handle past its mark but not on one whose space was handed out again, and does not
@@ -540,7 +615,7 @@ parent's add up to the true total, so pass both to `SyncMemoryLimit`.
 
 | Package | What it is |
 | --- | --- |
-| `memory` | Allocators, `Region` (anonymous or file-backed), the `Ptr`, `Ref`, `Slice`, `View`, `Index`, `String` and `Pinned` handles, and `Owned` |
+| `memory` | Allocators, `Region` (anonymous or file-backed), the `Ptr`, `Ref`, `Slice`, `View`, `Index`, `String` and `Pinned` handles, `Owned`, `ConstFile` for existing files, and `BorrowString`, `BorrowBytes` and `IdentityOf` |
 | `vector` | Growable slice: `Push`, `Pop`, `At`, `Ptr`, `Set`, `RemoveAt`, `DeleteFunc`, `Truncate`, `Reserve`, `Clip`, `All`, `Values`, `Const`, `From`, and `Append` for bulk copies; `NewStable` never moves; `Inline` to store inside off-heap values |
 | `hashmap` | Swiss table: `Map` for comparable keys with an optional `Hasher` such as `Int`, `Strings` for text keys looked up without allocating, `Inline` and `InlineStrings` to store inside off-heap values; `Contains`, `Keys`, `Values`, `Clear`, `Clip`, a capacity hint, `Map.GetOrSet` and `Map.Upsert` that hash once, and `Map.GetMany` for batched lookups that overlap their cache misses; `Freeze` and `FreezeStrings` for immutable maps in an `Image` |
 | `btree` | Ordered map with `Min`, `Max`, `All`, `Keys`, `Values`, `From`, `Range` and `Backward`; `Inline` to store inside off-heap values, `Freeze` for an immutable one in an `Image` |

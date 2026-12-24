@@ -14,7 +14,7 @@ type constMapping struct {
 	section uintptr
 }
 
-func mapReadOnly(f *os.File, size int) (constMapping, error) {
+func osMapReadOnly(f *os.File, size int) (constMapping, error) {
 	section, err := windows.CreateFileMapping(windows.Handle(f.Fd()), nil, windows.PAGE_READONLY, 0, 0, nil)
 	if err != nil {
 		return constMapping{}, err

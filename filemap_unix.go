@@ -16,7 +16,7 @@ type constMapping struct {
 	size int
 }
 
-func mapReadOnly(f *os.File, size int) (constMapping, error) {
+func osMapReadOnly(f *os.File, size int) (constMapping, error) {
 	p, err := unix.MmapPtr(int(f.Fd()), 0, nil, uintptr(size), unix.PROT_READ, unix.MAP_SHARED)
 	return constMapping{p: p, size: size}, err
 }
